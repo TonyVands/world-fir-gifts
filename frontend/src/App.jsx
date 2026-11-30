@@ -3664,6 +3664,19 @@ function GiftWorkshopModal({
   const [waxSeal, setWaxSeal] = useState("owl");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
+  // 152-ФЗ: три отдельных отметки, ни одна не стоит заранее.
+  // Хуки обязаны стоять ДО «if (!isOpen) return null» — иначе React #310
+  // («Rendered more hooks…») роняет всё приложение при открытии мастерской.
+  const [pdConsent, setPdConsent] = useState(false);
+  const [publishConsent, setPublishConsent] = useState(false);
+  const [termsAccepted, setTermsAccepted] = useState(false);
+  useEffect(() => {
+    if (!isOpen) return;
+    // каждое открытие мастерской — согласия заново, без «залипших» галочек
+    setPdConsent(false);
+    setPublishConsent(false);
+    setTermsAccepted(false);
+  }, [isOpen]);
 
   // Режим правки: загружаем шар мастера в мастерскую; после правки новая
   // мастерская снова открывается с чистого шаблона.
@@ -3716,10 +3729,6 @@ function GiftWorkshopModal({
     Город: city,
   });
   const limitReached = !isEdit && remainingGifts === 0;
-  // 152-ФЗ: три отдельных отметки, ни одна не стоит заранее.
-  const [pdConsent, setPdConsent] = useState(false);
-  const [publishConsent, setPublishConsent] = useState(false);
-  const [termsAccepted, setTermsAccepted] = useState(false);
   const consentsOk = isEdit || (pdConsent && publishConsent && termsAccepted);
   const canSubmit =
     voxelSafety.isSafe && textSafety.isSafe && contactIsValid && consentsOk && !isSubmitting && !limitReached;
