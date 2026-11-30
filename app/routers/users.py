@@ -16,6 +16,7 @@ from app.models import (
     User,
 )
 from app.schemas import UserProfileDTO
+from app.services.ring import leave_ring
 
 router = APIRouter(prefix="/api/users", tags=["users"])
 
@@ -88,6 +89,8 @@ async def delete_my_data(
         await session.execute(delete(GiftCandle).where(GiftCandle.gift_id.in_(gift_ids)))
         await session.execute(delete(CandleLight).where(CandleLight.gift_id.in_(gift_ids)))
         await session.execute(delete(GiftReport).where(GiftReport.gift_id.in_(gift_ids)))
+    # Сначала «сшиваем» Кольцо: X→U→Y превращается в X→Y, никто не остаётся без пары.
+    await leave_ring(session, user.id)
     ring_conds = [ExchangeRingHandshake.giver_user_id == user.id, ExchangeRingHandshake.receiver_user_id == user.id]
     if gift_ids:
         ring_conds.append(ExchangeRingHandshake.gift_id.in_(gift_ids))

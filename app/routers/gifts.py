@@ -565,11 +565,12 @@ async def report_gift(
     session_hash: str = Depends(require_session_hash),
     session: AsyncSession = Depends(get_db),
 ):
-    ratelimit.enforce(request, "report", limit=30, window_s=600, extra_key=session_hash)
+    ratelimit.enforce(request, "report", limit=config.REPORTS_PER_IP_HOUR, window_s=3600, extra_key=session_hash)
     gift = await _get_visible_gift(session, gift_id)
     reason = body.reason if body else "other"
+    net = ratelimit.network_tag(request)
 
-    session.add(GiftReport(gift_id=gift.id, reporter_hash=session_hash, reason=reason))
+    session.add(GiftReport(gift_id=gift.id, reporter_hash=session_hash, reporter_net=net, reason=reason))
     try:
         await session.flush()
     except IntegrityError:
@@ -578,14 +579,22 @@ async def report_gift(
 
     await session.execute(update(Gift).where(Gift.id == gift.id).values(reports_count=Gift.reports_count + 1))
     await session.refresh(gift)
+    # Разные люди = разные сети. Старые жалобы без отпечатка сети считаются по сессии.
+    who = func.coalesce(func.nullif(GiftReport.reporter_net, ""), GiftReport.reporter_hash)
+    distinct_reporters = (
+        await session.execute(select(func.count(func.distinct(who))).where(GiftReport.gift_id == gift.id))
+    ).scalar_one()
     quarantined = False
-    if gift.reports_count >= config.REPORT_QUARANTINE_THRESHOLD and not gift.is_quarantined:
+    if distinct_reporters >= config.REPORT_QUARANTINE_THRESHOLD and not gift.is_quarantined:
         gift.is_quarantined = True
         quarantined = True
-        logger.warning("[Moderation] Шар %s скрыт по жалобам (%s).", gift.id, gift.reports_count)
+        logger.warning("[Moderation] Шар %s скрыт по жалобам (%s от %s сетей).", gift.id, gift.reports_count, distinct_reporters)
     await session.commit()
     if quarantined:
         invalidate_showcase()
+        from app.services import telegram as tg
+
+        tg.schedule(tg.send_hidden_gift_for_review(gift.id, distinct_reporters))
     return GiftReportResultDTO(gift_id=gift_id, accepted=True, quarantined=quarantined)
 
 

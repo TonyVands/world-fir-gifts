@@ -4,7 +4,9 @@
 // гирлянда, мелодия, салют). Открытые окошки хранятся в браузере.
 // ============================================================================
 
-export const ADVENT_YEAR = 2026;
+import { SEASON_YEAR } from "./season.js";
+
+export const ADVENT_YEAR = SEASON_YEAR;
 const OPENED_KEY = "wfg_advent_opened_v1";
 
 // --- генераторы фигурок 8×8×8 ---------------------------------------------

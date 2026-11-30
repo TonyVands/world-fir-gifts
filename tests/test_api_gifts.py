@@ -240,18 +240,47 @@ async def test_admin_quarantine_hides_gift(client):
     assert len((await client.get("/api/gifts")).json()) == 1
 
 
+def _ip(headers: dict, ip: str) -> dict:
+    return {**headers, "X-Real-IP": ip}
+
+
 async def test_reports_auto_quarantine(client, monkeypatch):
     from app.core import config
 
     monkeypatch.setattr(config, "REPORT_QUARANTINE_THRESHOLD", 2)
     created = (await client.post("/api/gifts", json=GIFT_PAYLOAD, headers=H1)).json()
-    first = (await client.post(f"/api/gifts/{created['id']}/report", json={"reason": "spam"}, headers=H2)).json()
+    url = f"/api/gifts/{created['id']}/report"
+    first = (await client.post(url, json={"reason": "spam"}, headers=_ip(H2, "10.0.0.1"))).json()
     assert first == {"gift_id": created["id"], "accepted": True, "quarantined": False}
-    dup = (await client.post(f"/api/gifts/{created['id']}/report", headers=H2)).json()
+    dup = (await client.post(url, headers=_ip(H2, "10.0.0.9"))).json()
     assert dup["accepted"] is False, "одна сессия — одна жалоба"
-    second = (await client.post(f"/api/gifts/{created['id']}/report", headers=session_headers("3"))).json()
+    second = (await client.post(url, headers=_ip(session_headers("3"), "10.0.0.2"))).json()
     assert second["quarantined"] is True
     assert (await client.get("/api/gifts")).json() == []
+
+
+async def test_reports_from_one_network_do_not_hide(client, monkeypatch):
+    """Пять «новых вкладок» с одного IP — это один человек: шар остаётся на Ёлке."""
+    from app.core import config
+
+    monkeypatch.setattr(config, "REPORT_QUARANTINE_THRESHOLD", 3)
+    created = (await client.post("/api/gifts", json=GIFT_PAYLOAD, headers=H1)).json()
+    url = f"/api/gifts/{created['id']}/report"
+    for i in range(6):
+        res = (await client.post(url, headers=_ip(session_headers(f"grief{i}"), "203.0.113.7"))).json()
+        assert res["accepted"] is True and res["quarantined"] is False
+    assert len((await client.get("/api/gifts")).json()) == 1
+
+
+async def test_report_rate_limit_per_ip(client, monkeypatch):
+    from app.core import config, ratelimit
+
+    monkeypatch.setattr(ratelimit, "ENABLED", True)
+    monkeypatch.setattr(config, "REPORTS_PER_IP_HOUR", 2)
+    created = (await client.post("/api/gifts", json=GIFT_PAYLOAD, headers=H1)).json()
+    url = f"/api/gifts/{created['id']}/report"
+    codes = [(await client.post(url, headers=_ip(session_headers(f"rl{i}"), "198.51.100.1"))).status_code for i in range(3)]
+    assert codes == [200, 200, 429]
 
 
 async def test_same_author_reused(client):

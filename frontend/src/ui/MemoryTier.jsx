@@ -699,7 +699,13 @@ function MemoryCard({ id, initial, kinToken = "", onBack, onChanged, onShowOnTre
           </div>
           {m.record_hash && (
             <div className="text-[10px] text-slate-500 break-all">
-              Отпечаток {m.stamped ? "в блокчейне Bitcoin" : "готовится"}: {m.record_hash.slice(0, 16)}…
+              Отпечаток{" "}
+              {m.ots_block
+                ? `в блоке Bitcoin № ${m.ots_block}`
+                : m.stamped
+                  ? "отправлен в Bitcoin, ждёт блока"
+                  : "готовится"}
+              : {m.record_hash.slice(0, 16)}…
             </div>
           )}
         </>

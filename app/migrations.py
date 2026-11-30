@@ -141,8 +141,24 @@ def _add_memorial_kin(conn: Connection) -> None:
         logger.info("[Migrate] memorials.kin_count добавлена.")
 
 
+def _add_report_net(conn: Connection) -> None:
+    if "reporter_net" in _columns(conn, "gift_reports"):
+        return
+    conn.execute(text("ALTER TABLE gift_reports ADD COLUMN reporter_net VARCHAR(32) NOT NULL DEFAULT ''"))
+    logger.info("[Migrate] gift_reports.reporter_net добавлена.")
+
+
+def _add_memorial_ots_block(conn: Connection) -> None:
+    if "ots_block" in _columns(conn, "memorials"):
+        return
+    conn.execute(text("ALTER TABLE memorials ADD COLUMN ots_block INTEGER NULL"))
+    logger.info("[Migrate] memorials.ots_block добавлена.")
+
+
 def run_migrations(conn: Connection) -> None:
     _add_is_demo(conn)
+    _add_memorial_ots_block(conn)
+    _add_report_net(conn)
     _add_memorial_ball(conn)
     _add_memorial_kin(conn)
     _add_user_consent(conn)

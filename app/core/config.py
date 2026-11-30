@@ -3,7 +3,7 @@
 import os
 from datetime import datetime, timedelta, timezone
 
-from app.core.unlock import get_unlock_timestamp
+from app.core.unlock import SEASON_YEAR, get_unlock_timestamp  # noqa: F401
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -49,6 +49,7 @@ TELEGRAM_ADMIN_CHAT_ID = os.getenv("TELEGRAM_ADMIN_CHAT_ID", "").strip()
 # Отпечатки памяти в Bitcoin через OpenTimestamps (бесплатно, без кошелька)
 OTS_ENABLED = os.getenv("OTS_ENABLED", "1") == "1"
 OTS_CALENDARS = [u.strip() for u in os.getenv("OTS_CALENDARS", "https://a.pool.opentimestamps.org,https://b.pool.opentimestamps.org,https://a.pool.eternitywall.com").split(",") if u.strip()]
+OTS_UPGRADE_INTERVAL_H = _env_int("OTS_UPGRADE_INTERVAL_H", 3)
 MEMORIALS_PER_SESSION = int(os.getenv("MEMORIALS_PER_SESSION", "3"))
 # Бот в мессенджере MAX (platform-api.max.ru): те же уведомления, что и в Telegram.
 MAX_BOT_TOKEN = os.getenv("MAX_BOT_TOKEN", "").strip()
@@ -69,7 +70,7 @@ DATA_LOCATION = os.getenv("DATA_LOCATION", "").strip()  # «Российская
 # Версия документов: при изменении текста — новая дата, и пользователи дают согласие заново
 LEGAL_VERSION = os.getenv("LEGAL_VERSION", "2026-11-21").strip()
 # После этой даты контакты для обмена удаляются автоматически (сезон закончился)
-PURGE_CONTACTS_AFTER = os.getenv("PURGE_CONTACTS_AFTER", "2027-03-31").strip()
+PURGE_CONTACTS_AFTER = os.getenv("PURGE_CONTACTS_AFTER", f"{SEASON_YEAR + 1}-03-31").strip()
 CANDLE_DAY_TZ = timezone(timedelta(hours=_env_int("CANDLE_DAY_UTC_OFFSET_H", 3)))
 
 
@@ -83,7 +84,11 @@ def candle_day_resets_at(now: datetime | None = None) -> datetime:
     local = (now or datetime.now(timezone.utc)).astimezone(CANDLE_DAY_TZ)
     midnight = (local + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
     return midnight.astimezone(timezone.utc)
+# Автоскрытие шара: столько жалоб с РАЗНЫХ сетей (IP); вкладки и сессии одного
+# человека считаются одной жалобой. Модератор получает шар в Telegram с кнопкой «Вернуть».
 REPORT_QUARANTINE_THRESHOLD = _env_int("REPORT_QUARANTINE_THRESHOLD", 5)
+# Сколько жалоб в час можно отправить с одного IP (на все шары вместе)
+REPORTS_PER_IP_HOUR = max(1, _env_int("REPORTS_PER_IP_HOUR", 10))
 WS_MAX_CONNECTIONS = _env_int("WS_MAX_CONNECTIONS", 5000)
 
 

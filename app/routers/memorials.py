@@ -71,7 +71,8 @@ def _dto(m: Memorial, *, mine: bool = False, lit_today: bool = False, portrait: 
         "mine": mine,
         "lit_today": lit_today,
         "record_hash": m.record_hash if m.status == "approved" else "",
-        "stamped": m.ots_status == "submitted",
+        "stamped": m.ots_status in ("submitted", "confirmed"),
+        "ots_block": m.ots_block if m.ots_status == "confirmed" else None,
         "kin_count": m.kin_count or 0,
         "relation": m.relation or "",
     }
@@ -391,7 +392,15 @@ async def certificate(memorial_id: str, session: AsyncSession = Depends(get_db))
     img = base64.b64encode(memsvc.portrait_png(m.portrait, scale=10)).decode()
     years = (f"{_fmt_date(m.birth_date)} — " if m.birth_date else "") + _fmt_date(m.death_date)
     stamped_on = (m.approved_at or m.created_at).strftime("%d.%m.%Y")
-    if m.ots_status == "submitted":
+    if m.ots_status == "confirmed" and m.ots_block:
+        proof = f"""<p>Отпечаток этой записи <b>подтверждён в блоке Bitcoin № {m.ots_block}</b>
+(отправлен {stamped_on} через публичные календари <b>OpenTimestamps</b>). Доказательство полное:
+его можно проверить без нашего сайта и без календарей.</p>
+<p class="files"><a href="/api/memorials/{m.id}/record.json">⬇ Запись памяти (.json)</a>
+<a href="/api/memorials/{m.id}/proof.ots">⬇ Отпечаток (.ots)</a></p>
+<p class="small">Проверить: откройте opentimestamps.org, перетащите оба файла — сайт покажет дату блока.
+В блокчейн попадает только отпечаток, а не имя и портрет.</p>"""
+    elif m.ots_status == "submitted":
         proof = f"""<p>Отпечаток этой записи отправлен {stamped_on} в публичные календари
 <b>OpenTimestamps</b>, которые записывают его в блокчейн Bitcoin. Подтверждение в блоке появляется
 в течение нескольких часов и остаётся навсегда.</p>

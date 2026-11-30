@@ -226,7 +226,7 @@ async def decide(session, memorial, approve: bool) -> None:
     if approve:
         memorial.status = "approved"
         memorial.approved_at = datetime.now(timezone.utc)
-        if memorial.ots_status != "submitted" and memorial.record_hash:
+        if memorial.ots_status not in ("submitted", "confirmed") and memorial.record_hash:
             proof = await stamp(memorial.record_hash)
             memorial.ots_proof = proof
             memorial.ots_status = "submitted" if proof else "failed"
@@ -255,6 +255,42 @@ async def retry_failed_stamps(session) -> int:
     if rows:
         await session.commit()
     return done
+
+
+async def upgrade_pending_stamps(session, limit: int = 50) -> int:
+    """Доводит «ожидающие» отпечатки до подтверждения в блоке Bitcoin.
+
+    Календари OpenTimestamps записывают корень в Bitcoin раз в несколько часов;
+    после этого их ответ вклеивается в .ots, и доказательство проверяется
+    без календарей. Возвращает число подтверждённых памятей.
+    """
+    from sqlalchemy import select
+
+    from app.models import Memorial
+    from app.services import ots
+
+    rows = (
+        await session.execute(
+            select(Memorial)
+            .where(Memorial.status == "approved", Memorial.ots_status == "submitted", Memorial.ots_proof.is_not(None))
+            .limit(limit)
+        )
+    ).scalars().all()
+    confirmed = 0
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        for m in rows:
+            try:
+                new_proof, height = await ots.upgrade(bytes(m.ots_proof), config.OTS_CALENDARS, client)
+            except ots.OtsError as exc:
+                logger.warning("[OTS] не удалось разобрать .ots памяти %s: %s", m.id, exc)
+                continue
+            if height is not None:
+                m.ots_proof, m.ots_status, m.ots_block = new_proof, "confirmed", height
+                confirmed += 1
+    if confirmed:
+        await session.commit()
+        logger.info("[OTS] Подтверждено в Bitcoin: %s", confirmed)
+    return confirmed
 
 
 def validate_custom_melody(raw: dict | None) -> dict:

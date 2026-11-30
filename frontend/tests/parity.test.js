@@ -1,9 +1,7 @@
 import { readFileSync } from "fs";
 import { describe, expect, it } from "vitest";
-import {
-  computeAntiSybilScoreDetails,
-  computeFibonacciSpiralSlot,
-} from "../src/App.jsx";
+import { computeAntiSybilScoreDetails } from "../src/lib/craft.js";
+import { computeFibonacciSpiralSlot } from "../src/lib/treeLayout.js";
 import {
   buildGenomeCanonical,
   computeDeterministicGenomeHash,

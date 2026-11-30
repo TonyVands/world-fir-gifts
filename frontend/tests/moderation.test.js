@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  inspectContentSafety,
-  inspectVoxelGeometrySafety,
-  normalizeForModeration,
-} from "../src/App.jsx";
+import { inspectContentSafety, normalizeForModeration } from "../src/lib/moderation.js";
+import { inspectVoxelGeometrySafety } from "../src/lib/voxelSafety.js";
 
 describe("текстовый фильтр 18+ / анти-скам", () => {
   it("чистое пожелание проходит", () => {

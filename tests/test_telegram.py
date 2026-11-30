@@ -142,3 +142,38 @@ async def test_story_png(client):
     import io
 
     assert Image.open(io.BytesIO(res.content)).size == (1080, 1920)
+
+
+async def test_hidden_gift_review_buttons(client, db_session, monkeypatch):
+    """Шар скрыт жалобами → модератору уходит сообщение, кнопка «Вернуть» возвращает шар."""
+    calls: list[tuple[str, dict]] = []
+
+    async def fake_call(method, payload, timeout=15.0):
+        calls.append((method, payload))
+        return {"ok": True}
+
+    monkeypatch.setattr(telegram, "_call", fake_call)
+    monkeypatch.setattr(config, "TELEGRAM_BOT_TOKEN", "test")
+    monkeypatch.setattr(config, "TELEGRAM_ADMIN_CHAT_ID", "42")
+    telegram.bind_session_factory(lambda: _ctx(db_session))
+
+    gift = (await client.post("/api/gifts", json=GIFT_PAYLOAD, headers=session_headers("hid-owner"))).json()
+    await db_session.execute(Gift.__table__.update().where(Gift.id == gift["id"]).values(is_quarantined=True))
+    await db_session.commit()
+    assert await telegram.send_hidden_gift_for_review(gift["id"], 5) is True
+    method, payload = calls[-1]
+    assert method == "sendMessage" and payload["chat_id"] == "42"
+    assert payload["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == f"gift:show:{gift['id']}"
+    assert (await client.get("/api/gifts")).json() == []
+
+    # чужой чат не может нажать кнопку
+    denied = await telegram.handle_update(
+        db_session, {"callback_query": {"id": "c0", "data": f"gift:show:{gift['id']}", "message": {"chat": {"id": 7}}}}
+    )
+    assert denied is None
+    answer = await telegram.handle_update(
+        db_session,
+        {"callback_query": {"id": "c1", "data": f"gift:show:{gift['id']}", "message": {"chat": {"id": 42}, "message_id": 1, "text": "⚠️"}}},
+    )
+    assert "возвращён" in answer
+    assert len((await client.get("/api/gifts")).json()) == 1

@@ -202,7 +202,7 @@ def render_gift_card(gift: dict, cache_key: str | None = None) -> bytes:
 @lru_cache(maxsize=1)
 def render_site_card() -> bytes:
     """Общая картинка сайта: для ссылок без конкретного шара."""
-    img = _background(2026)
+    img = _background(2026)  # зерно узора неба, не год
     d = ImageDraw.Draw(img)
     # стилизованная ель из ярусов-треугольников
     cx = 330

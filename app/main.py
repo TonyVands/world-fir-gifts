@@ -17,14 +17,14 @@ from app.core import config
 from app.core.security import crypto_service
 from app.database import AsyncSessionLocal, Base, engine
 from app.migrations import run_migrations
-from app.routers import gifts, handshakes, legal, memorials, ring, share, telegram, users, world, ws
+from app.routers import admin, gifts, handshakes, legal, memorials, ring, share, telegram, users, world, ws
 from app.services import telegram as telegram_service
 from app.services.ring import ring_auto_match_loop
 from app.services.seeder import seed_initial_gifts
 
 logger = logging.getLogger("uvicorn.error")
 
-API_VERSION = "18.6.2"
+API_VERSION = "18.7.0"
 
 
 async def _rotate_and_check_contacts() -> None:
@@ -98,6 +98,21 @@ async def _purge_loop() -> None:
         await asyncio.sleep(6 * 3600)
 
 
+async def _ots_upgrade_loop() -> None:
+    """Раз в OTS_UPGRADE_INTERVAL_H часов дотягивает отпечатки памяти до блока Bitcoin."""
+    from app.services import memorial as memsvc
+
+    await asyncio.sleep(120)  # не мешаем старту
+    while True:
+        if config.OTS_ENABLED:
+            try:
+                async with AsyncSessionLocal() as session:
+                    await memsvc.upgrade_pending_stamps(session)
+            except Exception:  # noqa: BLE001
+                logger.exception("[OTS] Не удалось обновить отпечатки")
+        await asyncio.sleep(max(1, config.OTS_UPGRADE_INTERVAL_H) * 3600)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     async with engine.begin() as conn:
@@ -124,10 +139,17 @@ async def lifespan(app: FastAPI):
 
     tg_tasks = telegram_service.start(AsyncSessionLocal)
     purge_task = asyncio.create_task(_purge_loop())
+    ots_task = asyncio.create_task(_ots_upgrade_loop())
+    if config.IS_PRODUCTION and not config.TELEGRAM_ADMIN_CHAT_ID:
+        logger.warning(
+            "[Memorial] TELEGRAM_ADMIN_CHAT_ID не задан — новые памяти никто не проверит "
+            "(они не появятся на Ёлке). Напишите боту /myid и задайте переменную."
+        )
 
     yield
 
     purge_task.cancel()
+    ots_task.cancel()
     for task in tg_tasks:
         task.cancel()
     if ring_task is not None:
@@ -211,6 +233,7 @@ app.include_router(telegram.max_router)
 app.include_router(legal.router)
 app.include_router(memorials.router)
 app.include_router(memorials.pages)
+app.include_router(admin.router)
 
 
 def _db_mode() -> str:

@@ -11,6 +11,12 @@ def _uuid() -> str:
     return str(uuid.uuid4())
 
 
+def _season_year() -> int:
+    from app.core.unlock import SEASON_YEAR
+
+    return SEASON_YEAR
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -131,6 +137,9 @@ class GiftReport(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     gift_id: Mapped[str] = mapped_column(String(36), ForeignKey("gifts.id"), index=True)
     reporter_hash: Mapped[str] = mapped_column(String(128))
+    # Обезличенный «сетевой отпечаток» жалобщика (HMAC от IP, сам IP не хранится):
+    # автоскрытие считает только жалобы с разных сетей — новые вкладки не помогут.
+    reporter_net: Mapped[str] = mapped_column(String(32), default="")
     reason: Mapped[str] = mapped_column(String(32), default="other")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
@@ -143,7 +152,7 @@ class ExchangeRingHandshake(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
-    cycle_year: Mapped[int] = mapped_column(Integer, default=2026, index=True)
+    cycle_year: Mapped[int] = mapped_column(Integer, default=lambda: _season_year(), index=True)
     giver_user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id"), index=True)
     receiver_user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id"), index=True)
     gift_id: Mapped[str] = mapped_column(String(36), ForeignKey("gifts.id"))
@@ -189,7 +198,9 @@ class Memorial(Base):
     consent_version: Mapped[str] = mapped_column(String(20), default="")
     record_json: Mapped[str] = mapped_column(Text, default="")
     record_hash: Mapped[str] = mapped_column(String(64), default="")
-    ots_status: Mapped[str] = mapped_column(String(12), default="none")  # none|submitted|failed
+    ots_status: Mapped[str] = mapped_column(String(12), default="none")  # none|submitted|confirmed|failed
+    # Высота блока Bitcoin, в котором подтверждён отпечаток (после апгрейда .ots)
+    ots_block: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
     ots_proof: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, default=None)
     # Родство скорбящих: секретный токен ссылки-приглашения (видит только автор)
     # и число подтвердивших «я тоже близкий» (без документов, только степень родства).

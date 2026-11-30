@@ -189,12 +189,72 @@ async def send_memorial_for_review(memorial_id: str) -> bool:
         return False
 
 
+async def send_hidden_gift_for_review(gift_id: str, reporters: int) -> bool:
+    """Модератору: шар скрыт жалобами — «Вернуть» или «Оставить скрытым»."""
+    if not (enabled() and config.TELEGRAM_ADMIN_CHAT_ID and _session_factory is not None):
+        return False
+    from app.models import Gift, GiftReport
+
+    async with _session_factory() as session:
+        gift = await session.get(Gift, gift_id)
+        if gift is None:
+            return False
+        reasons = (
+            await session.execute(select(GiftReport.reason, func.count()).where(GiftReport.gift_id == gift_id).group_by(GiftReport.reason))
+        ).all()
+        card = gift.card_preview or {}
+        text = (
+            f"⚠️ Шар скрыт жалобами ({reporters} разных сетей)\n"
+            f"<b>{_esc(card.get('teaser_tag') or '')}</b> — {_esc(card.get('author_display_name') or '')}, {_esc(card.get('city') or '')}\n"
+            f"Пожелание: «{_esc((gift.secret_wish or '')[:300])}»\n"
+            f"Гравировка: «{_esc((gift.snowglobe or {}).get('engraving_text') or '')}»\n"
+            f"Причины: {_esc(', '.join(f'{r} ×{n}' for r, n in reasons))}\n{gift_link(gift_id)}"
+        )[:3900]
+    markup = {
+        "inline_keyboard": [[
+            {"text": "↩️ Вернуть на Ёлку", "callback_data": f"gift:show:{gift_id}"},
+            {"text": "🚫 Оставить скрытым", "callback_data": f"gift:hide:{gift_id}"},
+        ]]
+    }
+    res = await _call(
+        "sendMessage",
+        {"chat_id": config.TELEGRAM_ADMIN_CHAT_ID, "text": text, "parse_mode": "HTML", "reply_markup": markup, "disable_web_page_preview": True},
+    )
+    return bool(res and res.get("ok"))
+
+
+async def _handle_gift_callback(session, cq: dict, data: str, chat_id: str) -> str:
+    from app.models import Gift
+
+    _, action, gid = (data.split(":", 2) + ["", ""])[:3]
+    gift = await session.get(Gift, gid)
+    if gift is None:
+        answer = "Шар уже удалён"
+    else:
+        gift.is_quarantined = action != "show"
+        await session.commit()
+        from app.routers.gifts import invalidate_showcase
+
+        invalidate_showcase()
+        answer = "Шар возвращён на Ёлку 🎄" if action == "show" else "Шар остаётся скрытым"
+        msg = cq.get("message") or {}
+        await _call(
+            "editMessageText",
+            {"chat_id": chat_id, "message_id": msg.get("message_id"), "text": ((msg.get("text") or "") + f"\n\n→ {answer}")[:4000]},
+        )
+    await _call("answerCallbackQuery", {"callback_query_id": cq.get("id", ""), "text": answer})
+    return answer
+
+
 async def _handle_callback(session, cq: dict) -> str | None:
     data = cq.get("data") or ""
     chat_id = str(((cq.get("message") or {}).get("chat") or {}).get("id") or "")
-    if not data.startswith("mem:") or not config.TELEGRAM_ADMIN_CHAT_ID or chat_id != config.TELEGRAM_ADMIN_CHAT_ID:
+    is_known = data.startswith("mem:") or data.startswith("gift:")
+    if not is_known or not config.TELEGRAM_ADMIN_CHAT_ID or chat_id != config.TELEGRAM_ADMIN_CHAT_ID:
         await _call("answerCallbackQuery", {"callback_query_id": cq.get("id", ""), "text": "Нет доступа"})
         return None
+    if data.startswith("gift:"):
+        return await _handle_gift_callback(session, cq, data, chat_id)
     from app.models import Memorial
     from app.services import memorial as memsvc
 
