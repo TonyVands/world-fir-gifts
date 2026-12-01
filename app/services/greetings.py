@@ -194,7 +194,9 @@ async def flush_once(session) -> list[dict]:
     await session.commit()
     items = [_dto(r) for r in rows[:MAX_BATCH_ITEMS]]
     extra = sum(r.count for r in rows[MAX_BATCH_ITEMS:])
-    await ws_manager.broadcast_event("greetings", {"items": items, "more": extra})
+    await ws_manager.broadcast_event(
+        "greetings", {"items": items, "more": extra, "online": len(ws_manager.active_connections)}
+    )
     return items
 
 
@@ -298,7 +300,14 @@ async def stats(session, now: datetime | None = None) -> dict:
         "enabled": state.enabled,
         "cooldown_s": state.cooldown_s,
         "overflow_total": state.overflow_total,
+        "online": _online(),
     }
+
+
+def _online() -> int:
+    from app.routers.ws import ws_manager
+
+    return len(ws_manager.active_connections)
 
 
 def set_enabled(on: bool) -> None:

@@ -40,3 +40,36 @@ describe("Волна поздравлений", () => {
     expect(plural(22, "город", "города", "городов")).toBe("города");
   });
 });
+
+import { fromCity, localTime, relTime, zoneProgress, fmtLeft } from "../src/ui/GreetingWave.jsx";
+
+describe("Волна 2.0: помощники", () => {
+  it("линия полуночи", () => {
+    const before = zoneProgress(CITIES, 2026, Date.UTC(2026, 11, 31, 9));
+    expect(before.done).toBe(0);
+    expect(before.next).toBe(14);
+    expect(before.zones.map((z) => z.utc)).toEqual([14, 5.5, 3, -10]);
+    const mid = zoneProgress(CITIES, 2026, Date.UTC(2026, 11, 31, 21, 1));
+    expect(mid.done).toBe(3);
+    expect(mid.next).toBe(-10);
+    expect(mid.zones.find((z) => z.utc === 3).city).toBe("Москва");
+    const after = zoneProgress(CITIES, 2026, Date.UTC(2027, 0, 1, 11));
+    expect(after.done).toBe(4);
+    expect(after.next).toBeNull();
+  });
+
+  it("«из …» и местное время", () => {
+    expect(fromCity("Москва")).toBe("из Москвы");
+    expect(fromCity("Анапа")).toBe("из города Анапа");
+    expect(localTime(3, Date.UTC(2026, 11, 1, 11, 5))).toBe("14:05");
+    expect(localTime(-10, Date.UTC(2026, 11, 1, 5, 0))).toBe("19:00");
+  });
+
+  it("относительное время и остаток", () => {
+    const now = Date.UTC(2026, 11, 1, 12);
+    expect(relTime(new Date(now - 10000).toISOString(), now)).toBe("только что");
+    expect(relTime(new Date(now - 5 * 60000).toISOString(), now)).toBe("5 мин назад");
+    expect(fmtLeft(30 * 24 * 3600 * 1000)).toBe("30 дней");
+    expect(fmtLeft(90 * 60000)).toBe("1 ч 30 мин");
+  });
+});

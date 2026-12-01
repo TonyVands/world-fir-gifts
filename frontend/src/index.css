@@ -49,3 +49,29 @@ body,
 .scrollbar-none::-webkit-scrollbar {
   display: none;
 }
+
+/* Волна поздравлений: новая открытка мягко появляется (ответ на живое событие) */
+@keyframes wave-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.wave-in {
+  animation: wave-in 0.35s ease-out both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .wave-in {
+    animation: none;
+  }
+}
+
+/* поиск города: без системного синего крестика */
+input[type="search"]::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}

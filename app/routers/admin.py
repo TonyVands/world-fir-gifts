@@ -3,6 +3,7 @@
 import os
 
 from fastapi import APIRouter, Depends, Request
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -72,3 +73,74 @@ async def readiness(session: AsyncSession = Depends(get_db)):
         "hidden_gifts": hidden,
         "pending_memorials": pending_memorials,
     }
+
+
+class KeyCandidate(BaseModel):
+    secret: str = Field(min_length=1, max_length=500)
+    salt: str | None = Field(default=None, max_length=500)
+
+
+async def _contact_tokens(session: AsyncSession) -> list[tuple[str, str, str]]:
+    from sqlalchemy import text
+
+    out = []
+    for table in ("users", "gifts"):
+        rows = (await session.execute(text(f"SELECT id, encrypted_contact FROM {table}"))).all()
+        out.extend((table, str(rid), tok) for rid, tok in rows if tok)
+    return out
+
+
+@router.get("/contacts/keys")
+async def contact_keys(session: AsyncSession = Depends(get_db)):
+    """Диагностика шифрования контактов: какие ключи известны (только отпечатки),
+    сколько записей читает каждый и когда созданы нечитаемые записи."""
+    from collections import Counter, defaultdict
+
+    from app.core.security import crypto_service, token_created_at
+
+    by_key: Counter = Counter()
+    per_table: dict[str, Counter] = defaultdict(Counter)
+    spans: dict[str, list] = defaultdict(list)
+    unreadable_days: Counter = Counter()
+    for table, _rid, tok in await _contact_tokens(session):
+        label = crypto_service.which_key(tok) or "НЕ ЧИТАЕТСЯ"
+        by_key[label] += 1
+        per_table[table][label] += 1
+        ts = token_created_at(tok)
+        if ts:
+            spans[label].append(ts)
+            if label == "НЕ ЧИТАЕТСЯ":
+                unreadable_days[ts.date().isoformat()] += 1
+    return {
+        "keys": crypto_service.describe(),
+        "by_key": dict(by_key),
+        "per_table": {t: dict(c) for t, c in per_table.items()},
+        "created_between": {
+            k: {"first": min(v).isoformat(), "last": max(v).isoformat()} for k, v in spans.items() if v
+        },
+        "unreadable_by_day": dict(sorted(unreadable_days.items())),
+    }
+
+
+@router.post("/contacts/try-key")
+async def try_key(body: KeyCandidate, session: AsyncSession = Depends(get_db)):
+    """Проверить кандидата в прежние ключи: сколько нечитаемых записей он открывает.
+    Ничего не сохраняет и не пишет секрет в лог."""
+    from cryptography.fernet import InvalidToken
+
+    from app.core.security import DEFAULT_SALT, SALT, _derive, crypto_service
+
+    salts = [body.salt] if body.salt is not None else list(dict.fromkeys([SALT, DEFAULT_SALT]))
+    result = {}
+    tokens = [tok for _t, _r, tok in await _contact_tokens(session) if crypto_service.which_key(tok) is None]
+    for sl in salts:
+        fer = _derive(body.secret, sl)
+        ok = 0
+        for tok in tokens:
+            try:
+                fer.decrypt(tok.encode("utf-8"))
+                ok += 1
+            except (InvalidToken, ValueError, TypeError):
+                pass
+        result["default-salt" if sl == DEFAULT_SALT else "custom-salt"] = ok
+    return {"unreadable_total": len(tokens), "opens": result}

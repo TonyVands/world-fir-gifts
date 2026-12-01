@@ -24,7 +24,7 @@ from app.services.seeder import seed_initial_gifts
 
 logger = logging.getLogger("uvicorn.error")
 
-API_VERSION = "18.8.0"
+API_VERSION = "18.9.0"
 
 
 async def _rotate_and_check_contacts() -> None:
@@ -55,7 +55,8 @@ async def _rotate_and_check_contacts() -> None:
     if unreadable:
         logger.critical(
             "[Security] %s контактов не расшифровываются ни одним известным ключом! "
-            "Верните прежний CONTACT_ENCRYPTION_SECRET/SALT или файл /data/.contact_secret.",
+            "Верните прежний CONTACT_ENCRYPTION_SECRET/SALT или файл /data/.contact_secret, "
+            "либо добавьте старый ключ в CONTACT_ENCRYPTION_LEGACY. Подробности: GET /api/admin/contacts/keys.",
             unreadable,
         )
 
