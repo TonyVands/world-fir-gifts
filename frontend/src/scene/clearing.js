@@ -3,7 +3,8 @@
 // викторианские фонари и мягкие сугробы. Использует ту же хвою, что и главная ель.
 // ============================================================================
 import * as THREE from "three";
-import { SNOW_Y, layBranch, mulberry32 } from "./realisticFir.js";
+import { SNOW_Y, envelopeRadius, layBranch, mulberry32 } from "./realisticFir.js";
+import { colorFor as voxelColorFor, voxelFirCells } from "./voxelFir.js";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 
 // Облегчённая ель для фона: меньше веток, крупные лапы (вдали детали не видны).
@@ -83,6 +84,7 @@ function voxMesh(boxes, { mat } = {}) {
   return new THREE.Mesh(geo, mat || VOX_MAT);
 }
 
+const VOX_FOREST_MAT = new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, flatShading: true, emissive: "#0b2416", emissiveIntensity: 0.5 });
 const VOX_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0, flatShading: true });
 
 function buildLantern({ withLight = true } = {}) {
@@ -251,7 +253,7 @@ function buildBench() {
   return g;
 }
 
-export function createClearing({ foliage, isMobile = false }) {
+export function createClearing({ foliage, isMobile = false, voxelForest = false }) {
   const group = new THREE.Group();
   group.name = "clearing-new";
   const rnd = mulberry32(1225);
@@ -267,13 +269,29 @@ export function createClearing({ foliage, isMobile = false }) {
   group.add(ground);
 
   // Фоновый лес из настоящих елей (одна общая сетка хвои — дёшево для GPU)
+  // В «Пиксельном мире» — те же ели, но из кубиков (один InstancedMesh на весь лес).
   const forestSprays = [];
   const treeCount = isMobile ? 16 : 26;
+  const forestCubes = [];
+  const FV = isMobile ? 1.1 : 0.85;
   for (let i = 0; i < treeCount; i++) {
     const a = (i / treeCount) * Math.PI * 2 + (rnd() - 0.5) * 0.12;
     const dist = 78 + rnd() * 70;
     const height = 18 + rnd() * 26;
     const origin = new THREE.Vector3(Math.cos(a) * dist, SNOW_Y, Math.sin(a) * dist);
+    if (voxelForest) {
+      const scale = height / 62;
+      voxelFirCells({
+        height,
+        baseY: SNOW_Y,
+        voxel: FV,
+        rnd,
+        radiusAt: (yH) => envelopeRadius(yH / scale) * scale * 0.9,
+        tiers: 6 + Math.floor(rnd() * 3),
+        trunkTo: Math.max(FV * 2, height * 0.08),
+      }).forEach((c) => forestCubes.push({ ...c, x: c.x + origin.x, z: c.z + origin.z }));
+      continue;
+    }
     growBackgroundFir({
       origin,
       height,
@@ -290,8 +308,25 @@ export function createClearing({ foliage, isMobile = false }) {
   }
   const tmp = new THREE.Object3D();
   const color = new THREE.Color();
-  const forestMesh = new THREE.InstancedMesh(foliage.cardGeo, foliage.sprayMat, forestSprays.length);
-  forestSprays.forEach((f, i) => {
+  if (voxelForest) {
+    const fm = new THREE.InstancedMesh(new THREE.BoxGeometry(FV, FV, FV), VOX_FOREST_MAT, Math.max(1, forestCubes.length));
+    forestCubes.forEach((c, i) => {
+      tmp.position.set(c.x, c.y, c.z);
+      tmp.rotation.set(0, 0, 0);
+      tmp.scale.setScalar(1);
+      tmp.updateMatrix();
+      fm.setMatrixAt(i, tmp.matrix);
+      fm.setColorAt(i, voxelColorFor(c, rnd, color));
+    });
+    fm.instanceMatrix.needsUpdate = true;
+    if (fm.instanceColor) fm.instanceColor.needsUpdate = true;
+    fm.frustumCulled = false;
+    group.add(fm);
+  }
+  const forestMesh = voxelForest
+    ? new THREE.Group()
+    : new THREE.InstancedMesh(foliage.cardGeo, foliage.sprayMat, forestSprays.length);
+  if (!voxelForest) forestSprays.forEach((f, i) => {
     tmp.position.copy(f.p);
     tmp.lookAt(f.p.x + f.d.x, f.p.y + f.d.y, f.p.z + f.d.z);
     tmp.rotateZ((rnd() - 0.5) * 0.5);
@@ -301,8 +336,10 @@ export function createClearing({ foliage, isMobile = false }) {
     foliage.foliageTint(Math.min(1, f.b), rnd, color);
     forestMesh.setColorAt(i, color);
   });
-  forestMesh.instanceMatrix.needsUpdate = true;
-  if (forestMesh.instanceColor) forestMesh.instanceColor.needsUpdate = true;
+  if (!voxelForest) {
+    forestMesh.instanceMatrix.needsUpdate = true;
+    if (forestMesh.instanceColor) forestMesh.instanceColor.needsUpdate = true;
+  }
   forestMesh.frustumCulled = false;
   group.add(forestMesh);
 

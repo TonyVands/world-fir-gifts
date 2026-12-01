@@ -9,6 +9,7 @@ import { HorizontalTiltShiftShader } from "three/examples/jsm/shaders/Horizontal
 import { VerticalTiltShiftShader } from "three/examples/jsm/shaders/VerticalTiltShiftShader.js";
 import { createRealisticFir, createCapLoopGeometry } from "./scene/realisticFir.js";
 import { createClearing } from "./scene/clearing.js";
+import { createVoxelFir } from "./scene/voxelFir.js";
 import { createVoxResidents } from "./scene/voxResidents.js";
 import { createMemoryTier } from "./scene/memoryTier.js";
 import { SNOW_Y } from "./scene/realisticFir.js";
@@ -98,6 +99,19 @@ const WELCOME_SEEN_KEY = "wfg_welcome_seen_v1";
 const LOOK_NEW =
   typeof window !== "undefined" &&
   new URLSearchParams(window.location.search).get("look") !== "classic";
+// «Пиксельный мир» (прототип v19): воксельная ель и лес. Включается ссылкой
+// ?look=voxel и запоминается; ?look=new возвращает реалистичную ель.
+const LOOK_VOXEL = (() => {
+  if (typeof window === "undefined" || !LOOK_NEW) return false;
+  const param = new URLSearchParams(window.location.search).get("look");
+  try {
+    if (param === "voxel") localStorage.setItem("wfg_look", "voxel");
+    else if (param === "new") localStorage.removeItem("wfg_look");
+    return localStorage.getItem("wfg_look") === "voxel";
+  } catch {
+    return param === "voxel";
+  }
+})();
 const UNLOCK_TARGET_MS = FALLBACK_UNLOCK_MS; // уточняется по /api/ring/status
 
 // ============================================================================
@@ -3781,7 +3795,7 @@ export default function App() {
         if (c.userData.oldForest) c.visible = false;
       });
 
-      fir = createRealisticFir({ isMobile: isMobileGpu });
+      fir = LOOK_VOXEL ? createVoxelFir({ isMobile: isMobileGpu }) : createRealisticFir({ isMobile: isMobileGpu });
       scene.add(fir.group);
       firApiRef.current = fir;
       fir.setGarlandMode?.(garlandModeRef.current);
@@ -3790,7 +3804,7 @@ export default function App() {
 
       // Поляна: равнина, лес из настоящих елей, викторианские фонари, сугробы
       clearingGroup.visible = false;
-      clearing = createClearing({ foliage: fir.foliage, isMobile: isMobileGpu });
+      clearing = createClearing({ foliage: fir.foliage, isMobile: isMobileGpu, voxelForest: LOOK_VOXEL });
       scene.add(clearing.group);
 
       // Жители площади в стиле «Пиксели» (≈0,5 МБ кубиков, грузятся после ёлки)
