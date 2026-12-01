@@ -41,3 +41,11 @@ body,
   /* отступ под «полоску» iPhone внизу */
   .wfg-safe-b { padding-bottom: max(0.75rem, env(safe-area-inset-bottom)); }
 }
+
+/* Горизонтальные ленты выбора (Волна поздравлений) — без полосы прокрутки */
+.scrollbar-none {
+  scrollbar-width: none;
+}
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}

@@ -31,6 +31,8 @@ function prefetchWorkshop() {
 import { computeDeterministicGenomeHash } from "./lib/genome.js";
 import { FALLBACK_UNLOCK_MS, SEASON_YEAR } from "./lib/season.js";
 import { glassPanel } from "./ui/styles.js";
+import GreetingWave from "./ui/GreetingWave.jsx";
+import { emitGreetings } from "./lib/greetingBus.js";
 import {
   ADVENT_DAYS,
   adventStreak,
@@ -2634,6 +2636,8 @@ export default function App() {
     const disconnect = connectTreeEvents((event, data) => {
       if (event === "CELESTIAL_OWL_FLIGHT") {
         spawnOwlRef.current?.(data);
+      } else if (event === "greetings") {
+        emitGreetings(data);
       }
     });
     return disconnect;
@@ -5208,6 +5212,8 @@ export default function App() {
           </div>
         </div>
       )}
+
+      <GreetingWave raised={Boolean(selectedGift && LOOK_NEW)} />
 
       {selectedGift && LOOK_NEW && (
         <CompactGiftCard

@@ -278,6 +278,33 @@ async def _handle_callback(session, cq: dict) -> str | None:
     return answer
 
 
+async def _wave_command(session, text: str) -> str:
+    """Пульт «Волны поздравлений» — только из чата модератора."""
+    from app.services import greetings as wave
+
+    parts = text.split()
+    cmd = parts[0].split("@")[0]
+    if cmd == "/wave_off":
+        wave.set_enabled(False)
+    elif cmd == "/wave_on":
+        wave.set_enabled(True)
+    elif cmd == "/wave_slow":
+        try:
+            wave.set_cooldown(int(parts[1]))
+        except (IndexError, ValueError):
+            return "Укажите паузу в секундах: /wave_slow 60"
+    elif cmd != "/wave":
+        return "Команды: /wave · /wave_on · /wave_off · /wave_slow N"
+    st = await wave.stats(session)
+    return (
+        f"🌊 Волна поздравлений: {'включена' if st['enabled'] else '⏸ выключена'}\n"
+        f"Пауза между поздравлениями: {st['cooldown_s']} с\n"
+        f"За сутки: {st['day_total']} из {st['day_cities']} городов · за минуту: {st['last_minute']}\n"
+        f"Не влезло в пакеты: {st['overflow_total']}\n"
+        "Команды: /wave_on · /wave_off · /wave_slow N"
+    )
+
+
 async def handle_update(session, update: dict) -> str | None:
     """Обрабатывает одно обновление; возвращает текст ответа (для тестов)."""
     if update.get("callback_query"):
@@ -309,6 +336,8 @@ async def handle_update(session, update: dict) -> str | None:
             reply = "Привет! Я бот Всемирной ёлки подарков 🎄 Подключите уведомления на сайте: Меню → «Уведомления»."
             if _site_url:
                 reply += f"\n{_site_url}"
+    elif text.startswith("/wave") and config.TELEGRAM_ADMIN_CHAT_ID and chat_id == config.TELEGRAM_ADMIN_CHAT_ID:
+        reply = await _wave_command(session, text)
     elif text.startswith("/myid"):
         reply = f"id этого чата: {chat_id}\nЧтобы получать сюда памяти на проверку, укажите его в TELEGRAM_ADMIN_CHAT_ID."
     elif text.startswith("/stop"):

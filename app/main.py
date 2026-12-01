@@ -17,14 +17,14 @@ from app.core import config
 from app.core.security import crypto_service
 from app.database import AsyncSessionLocal, Base, engine
 from app.migrations import run_migrations
-from app.routers import admin, gifts, handshakes, legal, memorials, ring, share, telegram, users, world, ws
+from app.routers import admin, gifts, greetings, handshakes, legal, memorials, ring, share, telegram, users, world, ws
 from app.services import telegram as telegram_service
 from app.services.ring import ring_auto_match_loop
 from app.services.seeder import seed_initial_gifts
 
 logger = logging.getLogger("uvicorn.error")
 
-API_VERSION = "18.7.0"
+API_VERSION = "18.8.0"
 
 
 async def _rotate_and_check_contacts() -> None:
@@ -140,6 +140,10 @@ async def lifespan(app: FastAPI):
     tg_tasks = telegram_service.start(AsyncSessionLocal)
     purge_task = asyncio.create_task(_purge_loop())
     ots_task = asyncio.create_task(_ots_upgrade_loop())
+    from app.services import greetings as greetings_svc
+
+    greetings_svc.bind_session_factory(AsyncSessionLocal)
+    wave_tasks = [asyncio.create_task(greetings_svc.flush_loop()), asyncio.create_task(greetings_svc.midnight_loop())]
     if config.IS_PRODUCTION and not config.TELEGRAM_ADMIN_CHAT_ID:
         logger.warning(
             "[Memorial] TELEGRAM_ADMIN_CHAT_ID не задан — новые памяти никто не проверит "
@@ -150,6 +154,8 @@ async def lifespan(app: FastAPI):
 
     purge_task.cancel()
     ots_task.cancel()
+    for t in wave_tasks:
+        t.cancel()
     for task in tg_tasks:
         task.cancel()
     if ring_task is not None:
@@ -234,6 +240,7 @@ app.include_router(legal.router)
 app.include_router(memorials.router)
 app.include_router(memorials.pages)
 app.include_router(admin.router)
+app.include_router(greetings.router)
 
 
 def _db_mode() -> str:

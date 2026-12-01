@@ -50,6 +50,13 @@ TELEGRAM_ADMIN_CHAT_ID = os.getenv("TELEGRAM_ADMIN_CHAT_ID", "").strip()
 OTS_ENABLED = os.getenv("OTS_ENABLED", "1") == "1"
 OTS_CALENDARS = [u.strip() for u in os.getenv("OTS_CALENDARS", "https://a.pool.opentimestamps.org,https://b.pool.opentimestamps.org,https://a.pool.eternitywall.com").split(",") if u.strip()]
 OTS_UPGRADE_INTERVAL_H = _env_int("OTS_UPGRADE_INTERVAL_H", 3)
+
+# «Волна поздравлений» (левый нижний угол): готовые фразы, без свободного текста.
+GREETINGS_ENABLED = _env_bool("GREETINGS_ENABLED", True)
+GREETING_COOLDOWN_S = max(5, _env_int("GREETING_COOLDOWN_S", 20))  # пауза между поздравлениями одной сессии
+GREETINGS_PER_IP_MIN = max(1, _env_int("GREETINGS_PER_IP_MIN", 6))  # с одного IP в минуту
+GREETING_FLUSH_S = max(1, _env_int("GREETING_FLUSH_S", 2))  # пакетная рассылка по WebSocket
+GREETING_ALERT_PER_MIN = max(10, _env_int("GREETING_ALERT_PER_MIN", 300))  # сигнал модератору о всплеске
 MEMORIALS_PER_SESSION = int(os.getenv("MEMORIALS_PER_SESSION", "3"))
 # Бот в мессенджере MAX (platform-api.max.ru): те же уведомления, что и в Telegram.
 MAX_BOT_TOKEN = os.getenv("MAX_BOT_TOKEN", "").strip()

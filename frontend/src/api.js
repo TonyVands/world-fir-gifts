@@ -263,3 +263,8 @@ export const createMemorial = (payload) => request("/memorials", { method: "POST
 export const lightMemorialCandle = (id) => request(`/memorials/${encodeURIComponent(id)}/candle`, { method: "POST" });
 export const reportMemorial = (id, reason) => request(`/memorials/${encodeURIComponent(id)}/report`, { method: "POST", body: { reason } });
 export const deleteMemorial = (id) => request(`/memorials/${encodeURIComponent(id)}`, { method: "DELETE" });
+
+// «Волна поздравлений»
+export const fetchGreetingCatalog = () => request("/greetings/catalog", { auth: false });
+export const fetchGreetings = () => request("/greetings", { auth: false });
+export const sendGreeting = (payload) => request("/greetings", { method: "POST", body: payload });

@@ -128,6 +128,27 @@ class AppFlag(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class Greeting(Base):
+    """Запись «Волны поздравлений»: только идентификаторы из каталога, без авторов.
+
+    kind="user" — поздравления посетителей (одинаковые за 2 с склеиваются в count),
+    kind="midnight" — системная отметка «Новый год пришёл в пояс UTC+N».
+    """
+
+    __tablename__ = "greetings"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
+    kind: Mapped[str] = mapped_column(String(12), default="user")
+    phrase: Mapped[str] = mapped_column(String(32), default="happy_ny")
+    lang: Mapped[str] = mapped_column(String(8), default="ru")
+    emoji: Mapped[str] = mapped_column(String(16), default="🎄")
+    city: Mapped[str] = mapped_column(String(60), default="")
+    to_city: Mapped[str | None] = mapped_column(String(60), nullable=True, default=None)
+    utc: Mapped[float | None] = mapped_column(Float, nullable=True, default=None)
+    count: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, index=True)
+
+
 class GiftReport(Base):
     """Жалоба на подарок. Одна сессия — одна жалоба на подарок."""
 
