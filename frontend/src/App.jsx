@@ -10,6 +10,14 @@ import { VerticalTiltShiftShader } from "three/examples/jsm/shaders/VerticalTilt
 import { createRealisticFir, createCapLoopGeometry } from "./scene/realisticFir.js";
 import { createClearing } from "./scene/clearing.js";
 import { createVoxResidents } from "./scene/voxResidents.js";
+import { createDedMorozVoice } from "./lib/dedMorozVoice.js";
+
+// Голос Деда Мороза — один на страницу, создаётся при первом обращении
+let dedMorozVoiceSingleton = null;
+function getDedMorozVoice() {
+  if (!dedMorozVoiceSingleton) dedMorozVoiceSingleton = createDedMorozVoice();
+  return dedMorozVoiceSingleton;
+}
 import { createMemoryTier } from "./scene/memoryTier.js";
 import { SNOW_Y } from "./scene/realisticFir.js";
 import { TIME_OF_DAY, WEATHER_PRESETS, createAtmosphereController } from "./scene/atmosphere.js";
@@ -1665,6 +1673,8 @@ function NewLookMenu({
   onToGround,
   isHearthOn,
   onToggleHearth,
+  isVoiceOn,
+  onToggleVoice,
   onOpenRing,
   onOpenGuide,
   candleQuota,
@@ -1787,6 +1797,9 @@ function NewLookMenu({
             </button>
             <button type="button" onClick={onToggleHearth} className={chip(isHearthOn)}>
               {isHearthOn ? "Камин звучит" : "Звук камина"}
+            </button>
+            <button type="button" onClick={onToggleVoice} className={chip(isVoiceOn)} aria-pressed={!!isVoiceOn}>
+              {isVoiceOn ? "Дед Мороз говорит" : "Голос Деда Мороза"}
             </button>
             <button type="button" onClick={onOpenRing} className={chip(false)}>
               Кольцо Чудес
@@ -1994,6 +2007,27 @@ export default function App() {
   // В новом облике крупные «боке»-хлопья поверх экрана выключены: они спорят с елью.
   const [isForegroundSnowOn, setIsForegroundSnowOn] = useState(!LOOK_NEW);
   const [isHearthSoundOn, setIsHearthSoundOn] = useState(false);
+  // Голос Деда Мороза: включён по умолчанию, звучит только у подножия ёлки и после первого клика
+  const [isVoiceOn, setIsVoiceOn] = useState(() => getDedMorozVoice().isEnabled());
+  useEffect(() => {
+    const voice = getDedMorozVoice();
+    const unsub = voice.subscribe(setIsVoiceOn);
+    const unlock = () => voice.unlock();
+    window.addEventListener("pointerdown", unlock, { once: true, capture: true });
+    window.addEventListener("keydown", unlock, { once: true, capture: true });
+    window.addEventListener("touchstart", unlock, { once: true, capture: true });
+    return () => {
+      unsub();
+      window.removeEventListener("pointerdown", unlock, { capture: true });
+      window.removeEventListener("keydown", unlock, { capture: true });
+      window.removeEventListener("touchstart", unlock, { capture: true });
+    };
+  }, []);
+  const toggleVoice = () => {
+    const voice = getDedMorozVoice();
+    voice.unlock();
+    voice.setEnabled(!voice.isEnabled());
+  };
   const [isWeatherDrawerOpen, setIsWeatherDrawerOpen] = useState(false);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isMobileCardExpanded, setIsMobileCardExpanded] = useState(false);
@@ -3802,6 +3836,7 @@ export default function App() {
         outerR: clearing.plazaRadius - 7,
         isMobile: isMobileGpu,
         obstacles: [...clearing.obstacles],
+        voice: getDedMorozVoice(),
       });
       scene.add(residents.group);
 
@@ -4099,6 +4134,11 @@ export default function App() {
         atmosphere?.update(Math.min(0.1, elapsed - lastElapsed), elapsed);
         fireworks3d?.update(Math.min(0.1, elapsed - lastElapsed));
         residents?.update(elapsed, elapsed - lastElapsed);
+        if (residents?.hosts) {
+          getDedMorozVoice().setDistance(
+            Math.hypot(camera.position.x - residents.hosts.x, camera.position.y - SNOW_Y, camera.position.z - residents.hosts.z)
+          );
+        }
         memoryTier?.update(elapsed);
         lastElapsed = elapsed;
         if (!perf.done) {
@@ -4932,6 +4972,8 @@ export default function App() {
           scrollTargetRef.current = 56.0;
           setIsMenuOpen(false);
         }}
+        isVoiceOn={isVoiceOn}
+        onToggleVoice={toggleVoice}
         isHearthOn={isHearthSoundOn}
         onToggleHearth={() => {
           const next = !isHearthSoundOn;
@@ -5086,6 +5128,19 @@ export default function App() {
             }`}
           >
             🔥 Камин {isHearthSoundOn ? "ВКЛ" : ""}
+          </button>
+          <button
+            type="button"
+            onClick={toggleVoice}
+            aria-pressed={isVoiceOn}
+            title={isVoiceOn ? "Выключить голос Деда Мороза" : "Включить голос Деда Мороза"}
+            className={`px-2.5 py-1 rounded-xl border text-[11px] font-semibold whitespace-nowrap shrink-0 ${
+              isVoiceOn
+                ? "bg-red-500/25 border-red-300/70 text-red-100"
+                : "bg-[#091224]/85 border-slate-700 text-slate-300"
+            }`}
+          >
+            🎅 Голос {isVoiceOn ? "ВКЛ" : "выкл"}
           </button>
           <button
             type="button"
