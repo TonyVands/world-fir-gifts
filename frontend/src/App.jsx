@@ -32,7 +32,7 @@ import { computeDeterministicGenomeHash } from "./lib/genome.js";
 import { FALLBACK_UNLOCK_MS, SEASON_YEAR } from "./lib/season.js";
 import { glassPanel } from "./ui/styles.js";
 import GreetingWave from "./ui/GreetingWave.jsx";
-import { emitGreetings } from "./lib/greetingBus.js";
+import { emitChat, emitGreetings } from "./lib/greetingBus.js";
 import {
   ADVENT_DAYS,
   adventStreak,
@@ -2638,6 +2638,8 @@ export default function App() {
         spawnOwlRef.current?.(data);
       } else if (event === "greetings") {
         emitGreetings(data);
+      } else if (event === "chat") {
+        emitChat(data);
       }
     });
     return disconnect;

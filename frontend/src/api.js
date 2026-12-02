@@ -268,3 +268,9 @@ export const deleteMemorial = (id) => request(`/memorials/${encodeURIComponent(i
 export const fetchGreetingCatalog = () => request("/greetings/catalog", { auth: false });
 export const fetchGreetings = () => request("/greetings", { auth: false });
 export const sendGreeting = (payload) => request("/greetings", { method: "POST", body: payload });
+
+// Всемирный чат
+export const fetchChat = () => request("/chat");
+export const postChat = (payload) => request("/chat", { method: "POST", body: payload });
+export const deleteChat = (id) => request(`/chat/${encodeURIComponent(id)}`, { method: "DELETE" });
+export const reportChat = (id) => request(`/chat/${encodeURIComponent(id)}/report`, { method: "POST" });

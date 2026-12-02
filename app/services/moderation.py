@@ -84,7 +84,15 @@ def normalize_for_moderation(raw: str) -> str:
 
 
 def _match_token(variant: str) -> str | None:
-    if variant in _ALLOW_WORDS or variant.startswith(_ALLOW_PREFIXES):
+    if variant in _ALLOW_WORDS:
+        return None
+    allowed = next((p for p in _ALLOW_PREFIXES if variant.startswith(p)), None)
+    if allowed is not None:
+        # «спорный» — можно, «спорно»+мат склейкой — нельзя: остаток после корня проверяем по подстрокам
+        rest = variant[len(allowed):]
+        for title, subs, _prefixes, _words in _CATEGORIES:
+            if any(s in rest for s in subs):
+                return title
         return None
     for title, subs, prefixes, words in _CATEGORIES:
         if variant in words or variant.startswith(prefixes) or any(s in variant for s in subs):

@@ -128,6 +128,51 @@ class AppFlag(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class ChatAuthor(Base):
+    """Автор всемирного чата: анонимная сессия, репутация (как trust_score в боте-модераторе)."""
+
+    __tablename__ = "chat_authors"
+
+    session_hash: Mapped[str] = mapped_column(String(128), primary_key=True)
+    trust: Mapped[int] = mapped_column(Integer, default=100)
+    strikes: Mapped[int] = mapped_column(Integer, default=0)
+    muted_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=None)
+    first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class ChatMessage(Base):
+    """Сообщение всемирного чата.
+
+    status: pending (на проверке) · visible · hidden (скрыто модерацией) ·
+    rejected (не прошло правила, не публиковалось) · deleted (удалено автором/модератором).
+    Хранится и скрытое — для разбора жалоб и требований к хранению.
+    """
+
+    __tablename__ = "chat_messages"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
+    session_hash: Mapped[str] = mapped_column(String(128), index=True)
+    author_net: Mapped[str] = mapped_column(String(32), default="")  # HMAC от IP, не сам IP
+    nickname: Mapped[str] = mapped_column(String(60), default="")
+    city: Mapped[str] = mapped_column(String(60), default="")
+    text: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(12), default="pending", index=True)
+    reason: Mapped[str | None] = mapped_column(String(200), nullable=True, default=None)
+    reports_count: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, index=True)
+
+
+class ChatReport(Base):
+    __tablename__ = "chat_reports"
+    __table_args__ = (UniqueConstraint("message_id", "reporter_hash", name="uq_chat_report_once"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    message_id: Mapped[str] = mapped_column(String(64), index=True)
+    reporter_hash: Mapped[str] = mapped_column(String(128))
+    reporter_net: Mapped[str] = mapped_column(String(32), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class Greeting(Base):
     """Запись «Волны поздравлений»: только идентификаторы из каталога, без авторов.
 

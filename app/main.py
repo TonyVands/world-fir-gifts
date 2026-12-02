@@ -17,14 +17,14 @@ from app.core import config
 from app.core.security import crypto_service
 from app.database import AsyncSessionLocal, Base, engine
 from app.migrations import run_migrations
-from app.routers import admin, gifts, greetings, handshakes, legal, memorials, ring, share, telegram, users, world, ws
+from app.routers import admin, chat, gifts, greetings, handshakes, legal, memorials, ring, share, telegram, users, world, ws
 from app.services import telegram as telegram_service
 from app.services.ring import ring_auto_match_loop
 from app.services.seeder import seed_initial_gifts
 
 logger = logging.getLogger("uvicorn.error")
 
-API_VERSION = "18.9.1"
+API_VERSION = "19.0.0"
 
 
 async def _rotate_and_check_contacts() -> None:
@@ -96,6 +96,15 @@ async def _purge_loop() -> None:
                 await memsvc.retry_failed_stamps(session)
         except Exception:  # noqa: BLE001
             logger.exception("[OTS] Не удалось повторить отпечатки")
+        try:
+            from app.services import chat as chat_svc
+
+            async with AsyncSessionLocal() as session:
+                removed = await chat_svc.purge_old(session)
+            if removed:
+                logger.info("[Chat] Удалено старых сообщений: %s", removed)
+        except Exception:  # noqa: BLE001
+            logger.exception("[Chat] Не удалось очистить старые сообщения")
         await asyncio.sleep(6 * 3600)
 
 
@@ -144,7 +153,14 @@ async def lifespan(app: FastAPI):
     from app.services import greetings as greetings_svc
 
     greetings_svc.bind_session_factory(AsyncSessionLocal)
-    wave_tasks = [asyncio.create_task(greetings_svc.flush_loop()), asyncio.create_task(greetings_svc.midnight_loop())]
+    from app.services import chat as chat_svc
+
+    chat_svc.bind_session_factory(AsyncSessionLocal)
+    wave_tasks = [
+        asyncio.create_task(greetings_svc.flush_loop()),
+        asyncio.create_task(greetings_svc.midnight_loop()),
+        asyncio.create_task(chat_svc.flush_loop()),
+    ]
     if config.IS_PRODUCTION and not config.TELEGRAM_ADMIN_CHAT_ID:
         logger.warning(
             "[Memorial] TELEGRAM_ADMIN_CHAT_ID не задан — новые памяти никто не проверит "
@@ -242,6 +258,7 @@ app.include_router(memorials.router)
 app.include_router(memorials.pages)
 app.include_router(admin.router)
 app.include_router(greetings.router)
+app.include_router(chat.router)
 
 
 def _db_mode() -> str:

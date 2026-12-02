@@ -246,15 +246,102 @@ async def _handle_gift_callback(session, cq: dict, data: str, chat_id: str) -> s
     return answer
 
 
+async def send_chat_for_review(message_id: str, reason: str) -> bool:
+    """Модератору: спорное сообщение чата с кнопками."""
+    if not (enabled() and config.TELEGRAM_ADMIN_CHAT_ID and _session_factory is not None):
+        return False
+    from app.models import ChatAuthor, ChatMessage
+
+    async with _session_factory() as session:
+        msg = await session.get(ChatMessage, message_id)
+        if msg is None:
+            return False
+        author = await session.get(ChatAuthor, msg.session_hash)
+        status_ru = {"hidden": "скрыто", "pending": "ждёт решения", "visible": "в чате"}.get(msg.status, msg.status)
+        text = (
+            f"💬 Чат: {_esc(reason or 'на проверку')}\n"
+            f"<b>{_esc(msg.nickname)}</b>, {_esc(msg.city)} · репутация {author.trust if author else '?'}/100\n"
+            f"«{_esc(msg.text[:600])}»\n"
+            f"Сейчас: {status_ru}"
+        )[:3900]
+    markup = {
+        "inline_keyboard": [
+            [
+                {"text": "✅ Показать", "callback_data": f"chat:show:{message_id}"},
+                {"text": "🗑 Удалить", "callback_data": f"chat:delete:{message_id}"},
+            ],
+            [
+                {"text": "🔇 Заглушить 24 ч", "callback_data": f"chat:mute:{message_id}"},
+                {"text": "🙏 Простить автора", "callback_data": f"chat:forgive:{message_id}"},
+            ],
+        ]
+    }
+    res = await _call(
+        "sendMessage",
+        {"chat_id": config.TELEGRAM_ADMIN_CHAT_ID, "text": text, "parse_mode": "HTML", "reply_markup": markup},
+    )
+    return bool(res and res.get("ok"))
+
+
+async def _handle_chat_callback(session, cq: dict, data: str, chat_id: str) -> str:
+    from app.services import chat as chat_svc
+
+    _, action, mid = (data.split(":", 2) + ["", ""])[:3]
+    answer = await chat_svc.moderator_action(session, action, mid)
+    msg = cq.get("message") or {}
+    await _call(
+        "editMessageText",
+        {"chat_id": chat_id, "message_id": msg.get("message_id"), "text": ((msg.get("text") or "") + f"\n\n→ {answer}")[:4000]},
+    )
+    await _call("answerCallbackQuery", {"callback_query_id": cq.get("id", ""), "text": answer[:190]})
+    return answer
+
+
+async def _chat_command(session, text: str) -> str:
+    """Пульт всемирного чата — только из чата модератора."""
+    from app.services import chat as chat_svc
+
+    parts = text.split()
+    cmd = parts[0].split("@")[0]
+    if cmd == "/chat_off":
+        chat_svc.set_enabled(False)
+    elif cmd == "/chat_on":
+        chat_svc.set_enabled(True)
+    elif cmd == "/chat_slow":
+        try:
+            chat_svc.set_cooldown(int(parts[1]))
+        except (IndexError, ValueError):
+            return "Укажите паузу в секундах: /chat_slow 30"
+    elif cmd == "/chat_strict":
+        arg = parts[1].lower() if len(parts) > 1 else ""
+        if arg not in ("on", "off"):
+            return "/chat_strict on — без ответа ИИ сообщения ждут вас; /chat_strict off — публикуются по правилам"
+        chat_svc.set_strict(arg == "on")
+    elif cmd != "/chat":
+        return "Команды: /chat · /chat_on · /chat_off · /chat_slow N · /chat_strict on|off"
+    st = await chat_svc.stats(session)
+    day = st["day"]
+    return (
+        f"💬 Чат: {'включён' if st['enabled'] else '⏸ выключен'} · пауза {st['cooldown_s']} с · "
+        f"строгий режим {'вкл' if st['strict'] else 'выкл'} · ИИ {'подключён' if st['ai'] else 'не настроен (OPENROUTER_API_KEY)'}\n"
+        f"За сутки: в чате {day.get('visible', 0)}, скрыто {day.get('hidden', 0)}, отклонено правилами "
+        f"{day.get('rejected', 0)}, ждут {day.get('pending', 0)}, удалено {day.get('deleted', 0)}\n"
+        f"ИИ с запуска: пропустил {st['ai_ok']}, заблокировал {st['ai_blocked']}, не ответил {st['ai_failed']}\n"
+        "Команды: /chat_on · /chat_off · /chat_slow N · /chat_strict on|off"
+    )
+
+
 async def _handle_callback(session, cq: dict) -> str | None:
     data = cq.get("data") or ""
     chat_id = str(((cq.get("message") or {}).get("chat") or {}).get("id") or "")
-    is_known = data.startswith("mem:") or data.startswith("gift:")
+    is_known = data.startswith(("mem:", "gift:", "chat:"))
     if not is_known or not config.TELEGRAM_ADMIN_CHAT_ID or chat_id != config.TELEGRAM_ADMIN_CHAT_ID:
         await _call("answerCallbackQuery", {"callback_query_id": cq.get("id", ""), "text": "Нет доступа"})
         return None
     if data.startswith("gift:"):
         return await _handle_gift_callback(session, cq, data, chat_id)
+    if data.startswith("chat:"):
+        return await _handle_chat_callback(session, cq, data, chat_id)
     from app.models import Memorial
     from app.services import memorial as memsvc
 
@@ -338,6 +425,8 @@ async def handle_update(session, update: dict) -> str | None:
                 reply += f"\n{_site_url}"
     elif text.startswith("/wave") and config.TELEGRAM_ADMIN_CHAT_ID and chat_id == config.TELEGRAM_ADMIN_CHAT_ID:
         reply = await _wave_command(session, text)
+    elif text.startswith("/chat") and config.TELEGRAM_ADMIN_CHAT_ID and chat_id == config.TELEGRAM_ADMIN_CHAT_ID:
+        reply = await _chat_command(session, text)
     elif text.startswith("/myid"):
         reply = f"id этого чата: {chat_id}\nЧтобы получать сюда памяти на проверку, укажите его в TELEGRAM_ADMIN_CHAT_ID."
     elif text.startswith("/stop"):

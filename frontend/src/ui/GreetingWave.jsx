@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchGreetingCatalog, fetchGreetings, sendGreeting } from "../api.js";
-import { onGreetings } from "../lib/greetingBus.js";
+import { onChat, onGreetings } from "../lib/greetingBus.js";
+import WorldChat from "./WorldChat.jsx";
 
 // «Волна поздравлений» 2.0
 // Лента открыток со всего мира + «линия полуночи» по часовым поясам.
@@ -348,6 +349,9 @@ function SendButton({ onClick, leftS, sending, label }) {
 export default function GreetingWave({ raised = false }) {
   const [open, setOpen] = useState(false);
   const [view, setView] = useState("feed"); // feed | compose | pick-from | pick-to
+  const [tab, setTab] = useState("cards"); // cards | chat
+  const [pickReturn, setPickReturn] = useState("compose");
+  const [chatUnread, setChatUnread] = useState(0);
   const [catalog, setCatalog] = useState(null);
   const [items, setItems] = useState([]);
   const [stats, setStats] = useState(null);
@@ -430,6 +434,20 @@ export default function GreetingWave({ raised = false }) {
     });
   }, [refresh]);
 
+  const chatVisibleRef = useRef(false);
+  chatVisibleRef.current = open && tab === "chat" && view === "feed";
+  useEffect(
+    () =>
+      onChat((payload) => {
+        const n = (payload?.items || []).length;
+        if (n && !chatVisibleRef.current) setChatUnread((u) => u + n);
+      }),
+    []
+  );
+  useEffect(() => {
+    if (open && tab === "chat") setChatUnread(0);
+  }, [open, tab]);
+
   useEffect(() => {
     const fast = cooldownUntil > Date.now();
     const t = setInterval(() => setNow(Date.now()), fast ? 1000 : 20000);
@@ -438,11 +456,11 @@ export default function GreetingWave({ raised = false }) {
 
   // при открытии и новых открытках — вниз, если человек не листает историю
   useEffect(() => {
-    if (!open || view !== "feed") return;
+    if (!open || view !== "feed" || tab !== "cards") return;
     setUnread(0);
     const el = listRef.current;
     if (el && atBottom) el.scrollTop = el.scrollHeight;
-  }, [open, view, items.length, atBottom]);
+  }, [open, view, tab, items.length, atBottom]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -464,6 +482,7 @@ export default function GreetingWave({ raised = false }) {
   const send = async (msg) => {
     if (!catalog || sending || paused) return;
     if (!msg.city) {
+      setPickReturn("compose");
       setView("pick-from");
       return;
     }
@@ -520,9 +539,10 @@ export default function GreetingWave({ raised = false }) {
       : `${latest.emoji} ${phraseOf(catalog, latest.phrase, latest.lang) || "…"} — ${latest.city}`
     : "Поздравьте мир с Новым годом";
   const bottom = raised ? "bottom-[178px] md:bottom-4" : "bottom-3 md:bottom-4";
-  const badge = unread > 0 && (
+  const totalUnread = unread + chatUnread;
+  const badge = totalUnread > 0 && (
     <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#fcd34d] text-[#0b1020] text-[11px] font-bold flex items-center justify-center">
-      {unread > 99 ? "99+" : unread}
+      {totalUnread > 99 ? "99+" : totalUnread}
     </span>
   );
 
@@ -536,7 +556,7 @@ export default function GreetingWave({ raised = false }) {
           className={`md:hidden relative w-12 h-12 rounded-full bg-[#070d1c]/85 backdrop-blur-xl border border-[#fcd34d]/30 shadow-[0_8px_30px_rgba(0,0,0,0.45)] flex items-center justify-center text-[22px] ${focusRing}`}
         >
           🌊
-          {unread > 0 && <span className="absolute -top-1 -right-1">{badge}</span>}
+          {totalUnread > 0 && <span className="absolute -top-1 -right-1">{badge}</span>}
         </button>
         <button
           type="button"
@@ -600,6 +620,34 @@ export default function GreetingWave({ raised = false }) {
       </IconButton>
     </div>
   );
+  const tabs = view === "feed" && (
+    <div className="px-4 pb-2.5" role="tablist" aria-label="Разделы">
+      <div className="grid grid-cols-2 p-1 rounded-2xl bg-white/[0.05]">
+        {[
+          ["cards", "Открытки", unread],
+          ["chat", "Чат", chatUnread],
+        ].map(([id, label, n]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={tab === id}
+            onClick={() => setTab(id)}
+            className={`h-9 rounded-xl text-[14px] flex items-center justify-center gap-1.5 ${
+              tab === id ? "bg-[#fcd34d] text-[#0b1020] font-semibold" : "text-[#e8eefc] hover:bg-white/[0.06]"
+            } ${focusRing}`}
+          >
+            {label}
+            {n > 0 && tab !== id && (
+              <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#fcd34d] text-[#0b1020] text-[10.5px] font-bold flex items-center justify-center">
+                {n > 99 ? "99+" : n}
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 
   let body;
   if (view === "pick-from" || view === "pick-to") {
@@ -611,13 +659,13 @@ export default function GreetingWave({ raised = false }) {
         value={isFrom ? draft.city : draft.to_city}
         allowWorld={!isFrom}
         now={now}
-        onBack={() => setView("compose")}
+        onBack={() => setView(isFrom && pickReturn === "chat" ? "feed" : "compose")}
         onPick={(name) => {
           if (isFrom) {
             patch({ city: name, to_city: draft.to_city === name ? "" : draft.to_city });
             writeLS(LS_CITY, name);
           } else patch({ to_city: name });
-          setView("compose");
+          setView(isFrom && pickReturn === "chat" ? "feed" : "compose");
         }}
       />
     );
@@ -709,7 +757,10 @@ export default function GreetingWave({ raised = false }) {
               <button
                 key={v}
                 type="button"
-                onClick={() => setView(v)}
+                onClick={() => {
+                  setPickReturn("compose");
+                  setView(v);
+                }}
                 className={`rounded-2xl px-3 py-2.5 text-left bg-[#0f1a33] border border-white/10 hover:border-[#fcd34d]/50 ${focusRing}`}
               >
                 <span className="block text-[12px] text-[#b6c2dc]">{label}</span>
@@ -740,6 +791,17 @@ export default function GreetingWave({ raised = false }) {
           <SendButton onClick={() => send(draft)} leftS={leftS} sending={sending} label={draft.city ? "Отправить" : "Выбрать город"} />
         </div>
       </div>
+    );
+  } else if (tab === "chat") {
+    body = (
+      <WorldChat
+        active
+        city={draft.city}
+        onPickCity={() => {
+          setPickReturn("chat");
+          setView("pick-from");
+        }}
+      />
     );
   } else {
     body = (
@@ -843,6 +905,7 @@ export default function GreetingWave({ raised = false }) {
           <span className="w-10 h-1 rounded-full bg-white/20" />
         </div>
         {header}
+        {tabs}
         {body}
       </section>
     </>

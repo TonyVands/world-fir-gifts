@@ -57,6 +57,27 @@ GREETING_COOLDOWN_S = max(5, _env_int("GREETING_COOLDOWN_S", 20))  # пауза 
 GREETINGS_PER_IP_MIN = max(1, _env_int("GREETINGS_PER_IP_MIN", 6))  # с одного IP в минуту
 GREETING_FLUSH_S = max(1, _env_int("GREETING_FLUSH_S", 2))  # пакетная рассылка по WebSocket
 GREETING_ALERT_PER_MIN = max(10, _env_int("GREETING_ALERT_PER_MIN", 300))  # сигнал модератору о всплеске
+
+# Всемирный чат (вкладка «Чат» в панели волны): свободный текст с многослойной модерацией.
+# ВНИМАНИЕ: свободный обмен сообщениями делает сайт организатором распространения
+# информации (149-ФЗ ст. 10.1) — уведомление РКН и хранение данных в РФ на стороне владельца.
+CHAT_ENABLED = _env_bool("CHAT_ENABLED", True)
+CHAT_MAX_LEN = max(20, _env_int("CHAT_MAX_LEN", 280))
+CHAT_COOLDOWN_S = max(2, _env_int("CHAT_COOLDOWN_S", 10))  # пауза между сообщениями автора
+CHAT_PER_IP_MIN = max(1, _env_int("CHAT_PER_IP_MIN", 12))  # сообщений в минуту с одного IP
+CHAT_NEWCOMER_WAIT_S = max(0, _env_int("CHAT_NEWCOMER_WAIT_S", 60))  # карантин: писать — через N с после входа в чат
+CHAT_REPORT_HIDE = max(1, _env_int("CHAT_REPORT_HIDE", 3))  # жалоб с разных сетей, чтобы скрыть сообщение
+CHAT_RETENTION_DAYS = max(1, _env_int("CHAT_RETENTION_DAYS", 365))
+CHAT_STRICT = _env_bool("CHAT_STRICT", False)  # без ответа ИИ — сообщение ждёт модератора
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
+CHAT_AI_MODELS = [
+    m.strip()
+    for m in os.getenv(
+        "CHAT_AI_MODELS", "openai/gpt-4o-mini,google/gemini-2.5-flash,meta-llama/llama-3.1-8b-instruct"
+    ).split(",")
+    if m.strip()
+]
+CHAT_AI_TIMEOUT_S = float(os.getenv("CHAT_AI_TIMEOUT_S", "5"))
 MEMORIALS_PER_SESSION = int(os.getenv("MEMORIALS_PER_SESSION", "3"))
 # Бот в мессенджере MAX (platform-api.max.ru): те же уведомления, что и в Telegram.
 MAX_BOT_TOKEN = os.getenv("MAX_BOT_TOKEN", "").strip()
