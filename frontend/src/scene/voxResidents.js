@@ -180,13 +180,13 @@ function makeBubble() {
     g.font = "bold 40px monospace";
     g.textAlign = "center";
     g.textBaseline = "middle";
-    g.fillText(text, 256, 54);
+    g.fillText(text, 256, 54, 470);
     tex.needsUpdate = true;
   };
   return { sprite, draw, dispose: () => (tex.dispose(), sprite.material.dispose()) };
 }
 
-export function createVoxResidents({ groundY, innerR = 28, outerR = 47, isMobile = false, obstacles = [] }) {
+export function createVoxResidents({ groundY, innerR = 28, outerR = 47, isMobile = false, obstacles = [], voice = null }) {
   const group = new THREE.Group();
   group.name = "vox-residents";
   const mat = makeVoxelMaterial();
@@ -364,8 +364,16 @@ export function createVoxResidents({ groundY, innerR = 28, outerR = 47, isMobile
       } else if (w.mode === "approach") {
         if (stepToward(w, w.target, dt)) {
           w.mode = "talk";
-          w.talkUntil = elapsed + 4.5 + rnd() * 2.5;
-          bubble.draw(PHRASES[Math.floor(rnd() * PHRASES.length)]);
+          // голос Деда Мороза (если подключён): надпись = сказанное, гость ждёт конца фразы
+          let said = null;
+          try {
+            said = voice?.greet?.(w.name) || null;
+          } catch (err) {
+            console.warn("[Residents] голос", err);
+          }
+          const talk = 4.5 + rnd() * 2.5;
+          w.talkUntil = elapsed + (said ? Math.max(talk, said.duration + 1.4) : talk);
+          bubble.draw(said?.bubble || PHRASES[Math.floor(rnd() * PHRASES.length)]);
           bubbleUntil = w.talkUntil - 0.6;
         }
       } else if (w.mode === "talk") {
