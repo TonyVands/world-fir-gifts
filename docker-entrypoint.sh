@@ -36,7 +36,20 @@ trap term_handler TERM INT
 # DATABASE_URL (Amvera подставляет его автоматически) может указывать на
 # неподключённый сервис — тогда приложение падает на DNS, поэтому здесь
 # DATABASE_URL всегда перезаписывается корректным значением.
-EXTERNAL_DB_URL="${WORLD_FIR_DATABASE_URL:-}"
+# Адрес чистим от того, что легко попадает при копировании в панель:
+# пробелы, переводы строк и кавычки по краям.
+clean_db_url() {
+    printf '%s' "$1" | tr -d '\r\n' | sed -E "s/^[[:space:]\"']+//; s/[[:space:]\"']+\$//"
+}
+# Для psql: любая схема postgres(ql)[+драйвер]:// → postgresql://, ssl= → sslmode=
+pg_cli_url() {
+    printf '%s' "$1" | sed -E 's#^postgres(ql)?(\+[A-Za-z0-9_]+)?://#postgresql://#; s#([?&])ssl=#\1sslmode=#g'
+}
+# Для логов: пароль скрыт
+mask_db_url() {
+    printf '%s' "$1" | sed -E 's#(://[^:/@]*):[^@]*@#\1:***@#'
+}
+EXTERNAL_DB_URL="$(clean_db_url "${WORLD_FIR_DATABASE_URL:-}")"
 
 # Однократный перенос данных из встроенного PostgreSQL во внешнюю БД.
 # Срабатывает, когда задан WORLD_FIR_DATABASE_URL, в /data лежит старая база,
@@ -44,8 +57,8 @@ EXTERNAL_DB_URL="${WORLD_FIR_DATABASE_URL:-}"
 # маркер /data/.migrated_to_external не даёт перенести дважды.
 migrate_embedded_to_external() {
     local marker="${MIGRATE_MARKER:-/data/.migrated_to_external}"
-    local psql_url="${EXTERNAL_DB_URL/postgresql+asyncpg:\/\//postgresql:\/\/}"
-    psql_url="${psql_url/postgres:\/\//postgresql:\/\/}"
+    local psql_url
+    psql_url="$(pg_cli_url "$EXTERNAL_DB_URL")"
     if [ -f "$marker" ] || [ ! -s "$PGDATA/PG_VERSION" ] || [ -z "$PGBIN" ]; then
         return 0
     fi
@@ -90,12 +103,27 @@ migrate_embedded_to_external() {
 # адрес или неотвечающий кластер не должны ронять сайт: тогда работаем на
 # встроенной базе (шары на месте) и громко пишем об ошибке в лог.
 if [ -n "$EXTERNAL_DB_URL" ]; then
-    ext_psql_url="${EXTERNAL_DB_URL/postgresql+asyncpg:\/\//postgresql:\/\/}"
-    ext_psql_url="${ext_psql_url/postgres:\/\//postgresql:\/\/}"
+    ext_psql_url="$(pg_cli_url "$EXTERNAL_DB_URL")"
     ext_host="$(printf '%s' "$ext_psql_url" | sed -E 's#^[a-z+]+://([^@/]*@)?([^:/?]+).*#\2#')"
-    if [ -n "$PGBIN" ] && ! PGCONNECT_TIMEOUT=8 "$PGBIN/psql" "$ext_psql_url" -tAc "select 1" >/tmp/ext_check.log 2>&1; then
-        echo "[entrypoint] ОШИБКА: внешняя БД недоступна (хост «$ext_host»): $(tail -n 1 /tmp/ext_check.log)" >&2
-        echo "[entrypoint] Проверьте WORLD_FIR_DATABASE_URL. Пока работаем на встроенной базе — шары на месте." >&2
+    ext_ok=0
+    if [ -n "$PGBIN" ]; then
+        # Кластер может подниматься медленнее приложения — несколько попыток
+        for attempt in 1 2 3 4 5 6; do
+            if PGCONNECT_TIMEOUT=8 "$PGBIN/psql" "$ext_psql_url" -tAc "select 1" >/tmp/ext_check.log 2>&1; then
+                ext_ok=1
+                break
+            fi
+            echo "[entrypoint] Внешняя БД не отвечает (попытка $attempt из 6)…" >&2
+            sleep 5
+        done
+    else
+        ext_ok=1
+    fi
+    if [ "$ext_ok" != "1" ]; then
+        echo "[entrypoint] ОШИБКА: внешняя БД недоступна. Адрес: $(mask_db_url "$EXTERNAL_DB_URL")" >&2
+        sed 's/^/[entrypoint]   psql: /' /tmp/ext_check.log >&2
+        echo "[entrypoint] Проверьте WORLD_FIR_DATABASE_URL (формат postgresql://пользователь:пароль@хост:5432/база)." >&2
+        echo "[entrypoint] Пока работаем на встроенной базе — шары на месте." >&2
         EXTERNAL_DB_URL=""
     fi
 fi
