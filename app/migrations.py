@@ -155,8 +155,18 @@ def _add_memorial_ots_block(conn: Connection) -> None:
     logger.info("[Migrate] memorials.ots_block добавлена.")
 
 
+def _add_chat_author_published(conn: Connection) -> None:
+    if not inspect(conn).has_table("chat_authors"):
+        return  # таблицу создаст create_all уже с колонкой
+    if "published" in _columns(conn, "chat_authors"):
+        return
+    conn.execute(text("ALTER TABLE chat_authors ADD COLUMN published INTEGER NOT NULL DEFAULT 0"))
+    logger.info("[Migrate] chat_authors.published добавлена.")
+
+
 def run_migrations(conn: Connection) -> None:
     _add_is_demo(conn)
+    _add_chat_author_published(conn)
     _add_memorial_ots_block(conn)
     _add_report_net(conn)
     _add_memorial_ball(conn)

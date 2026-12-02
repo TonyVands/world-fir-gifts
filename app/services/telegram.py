@@ -317,17 +317,22 @@ async def _chat_command(session, text: str) -> str:
         if arg not in ("on", "off"):
             return "/chat_strict on — без ответа ИИ сообщения ждут вас; /chat_strict off — публикуются по правилам"
         chat_svc.set_strict(arg == "on")
+    elif cmd == "/chat_queue":
+        ids = await chat_svc.pending_queue(session)
+        for mid in ids:
+            schedule(send_chat_for_review(mid, "в очереди"))
+        return f"В очереди {len(ids)} — карточки ниже 👇" if ids else "Очередь пуста ✨"
     elif cmd != "/chat":
-        return "Команды: /chat · /chat_on · /chat_off · /chat_slow N · /chat_strict on|off"
+        return "Команды: /chat · /chat_queue · /chat_on · /chat_off · /chat_slow N · /chat_strict on|off"
     st = await chat_svc.stats(session)
     day = st["day"]
     return (
         f"💬 Чат: {'включён' if st['enabled'] else '⏸ выключен'} · пауза {st['cooldown_s']} с · "
-        f"строгий режим {'вкл' if st['strict'] else 'выкл'} · ИИ {'подключён' if st['ai'] else 'не настроен (OPENROUTER_API_KEY)'}\n"
+        f"строгий режим {'вкл' if st['strict'] else 'выкл'} · ИИ {'подключён' if st['ai'] else 'нет — работает модератор на правилах'}\n"
         f"За сутки: в чате {day.get('visible', 0)}, скрыто {day.get('hidden', 0)}, отклонено правилами "
         f"{day.get('rejected', 0)}, ждут {day.get('pending', 0)}, удалено {day.get('deleted', 0)}\n"
         f"ИИ с запуска: пропустил {st['ai_ok']}, заблокировал {st['ai_blocked']}, не ответил {st['ai_failed']}\n"
-        "Команды: /chat_on · /chat_off · /chat_slow N · /chat_strict on|off"
+        "Команды: /chat_queue · /chat_on · /chat_off · /chat_slow N · /chat_strict on|off"
     )
 
 

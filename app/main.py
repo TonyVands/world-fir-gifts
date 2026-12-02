@@ -100,6 +100,7 @@ async def _purge_loop() -> None:
             from app.services import chat as chat_svc
 
             async with AsyncSessionLocal() as session:
+                await chat_svc.expire_held(session)
                 removed = await chat_svc.purge_old(session)
             if removed:
                 logger.info("[Chat] Удалено старых сообщений: %s", removed)

@@ -68,30 +68,41 @@ async def test_rules_reject_and_penalize(client, db_session, text, reason_part):
     assert author.trust == 100 - svc.PENALTY_RULES
 
 
-async def test_pending_then_visible_without_ai(client, db_session, _fresh_chat):
+async def test_clean_message_published_at_once_without_ai(client, db_session, _fresh_chat):
     res = await _post(client, "c-ok", "С наступающим всех! Пусть год будет добрым 🎄")
     assert res.status_code == 202
     body = res.json()
-    assert body["status"] == "pending" and body["nickname"] and body["author"] != "c-ok"
-    # другие пока не видят, автор видит «проверяется»
-    assert (await client.get("/api/chat")).json()["items"] == []
-    mine = (await client.get("/api/chat", headers=session_headers("c-ok"))).json()
-    assert [i["status"] for i in mine["items"]] == ["pending"]
-    assert mine["me"]["tag"] == body["author"]
-
-    assert await svc.moderate_now(db_session, body["id"]) == "visible"
+    assert body["status"] == "visible" and body["nickname"] and body["author"] != "c-ok"
     assert await svc.flush_once() is True
     event, payload = _fresh_chat[-1]
     assert event == "chat" and payload["items"][0]["id"] == body["id"]
     assert (await client.get("/api/chat")).json()["items"][0]["text"].startswith("С наступающим")
+    author = (await db_session.execute(select(ChatAuthor))).scalars().first()
+    assert author.published == 1
+
+
+def _with_ai(monkeypatch, verdict):
+    monkeypatch.setattr(config, "OPENROUTER_API_KEY", "k")
+
+    async def fake_ai(text, client=None):
+        return verdict
+
+    monkeypatch.setattr(svc, "ai_check", fake_ai)
+
+
+async def test_with_ai_pending_then_visible(client, db_session, monkeypatch):
+    _with_ai(monkeypatch, (True, ""))
+    body = (await _post(client, "c-ai", "Всем тепла из Казани")).json()
+    assert body["status"] == "pending"
+    assert (await client.get("/api/chat")).json()["items"] == []
+    mine = (await client.get("/api/chat", headers=session_headers("c-ai"))).json()
+    assert [i["status"] for i in mine["items"]] == ["pending"]
+    assert await svc.moderate_now(db_session, body["id"]) == "visible"
 
 
 async def test_ai_block_hides_and_penalizes(client, db_session, monkeypatch):
-    async def fake_ai(text, client=None):
-        return False, "Оскорбление"
-
+    _with_ai(monkeypatch, (False, "Оскорбление"))
     notified = []
-    monkeypatch.setattr(svc, "ai_check", fake_ai)
     monkeypatch.setattr(svc, "_notify_moderator", lambda mid, reason: notified.append((mid, reason)))
     body = (await _post(client, "c-bad", "Ты самый неприятный человек на свете")).json()
     assert await svc.moderate_now(db_session, body["id"]) == "hidden"
@@ -104,6 +115,7 @@ async def test_ai_block_hides_and_penalizes(client, db_session, monkeypatch):
 
 
 async def test_strict_mode_waits_for_moderator(client, db_session, monkeypatch):
+    _with_ai(monkeypatch, (None, ""))
     svc.set_strict(True)
     notified = []
     monkeypatch.setattr(svc, "_notify_moderator", lambda mid, reason: notified.append(mid))
@@ -268,3 +280,76 @@ async def test_ip_limit(client, monkeypatch):
     monkeypatch.setattr(config, "CHAT_PER_IP_MIN", 2)
     codes = [(await _post(client, f"c-ip{i}", f"Привет номер {i}", ip="198.51.100.77")).status_code for i in range(3)]
     assert codes == [202, 202, 429]
+
+
+# --- модератор без ИИ -------------------------------------------------------------------
+
+
+async def test_hold_goes_to_moderator_when_configured(client, db_session, monkeypatch):
+    monkeypatch.setattr(svc, "moderator_available", lambda: True)
+    notified = []
+    monkeypatch.setattr(svc, "_notify_moderator", lambda mid, reason: notified.append((mid, reason)))
+    body = (await _post(client, "c-hold", "Давай встретимся завтра у ёлки")).json()
+    assert body["status"] == "pending"
+    assert notified and "модератора" in notified[0][1]
+    assert (await client.get("/api/chat")).json()["items"] == []
+    assert await svc.pending_queue(db_session) == [body["id"]]
+    # модератор одобрил — сообщение в чате, у автора +1 опубликованное
+    await svc.moderator_action(db_session, "show", body["id"])
+    assert (await client.get("/api/chat")).json()["items"][0]["id"] == body["id"]
+
+
+async def test_hold_without_moderator_is_soft_reject(client, db_session):
+    res = await _post(client, "c-soft", "Скинь фото своей ёлки")
+    assert res.status_code == 422
+    assert "Личные вопросы" in res.json()["detail"]
+    author = (await db_session.execute(select(ChatAuthor))).scalars().first()
+    assert author.trust == 100, "спорное без модератора — без штрафа"
+
+
+async def test_guard_reject_penalizes(client, db_session):
+    res = await _post(client, "c-guard", "моя почта snowfox собака мейл ру")
+    assert res.status_code == 422 and "даже словами" in res.json()["detail"]
+    author = (await db_session.execute(select(ChatAuthor))).scalars().first()
+    assert author.trust == 100 - svc.PENALTY_RULES
+
+
+async def test_expire_held(db_session):
+    old = datetime.now(timezone.utc) - timedelta(hours=config.CHAT_HOLD_HOURS + 1)
+    db_session.add(ChatMessage(session_hash="h", text="ждёт", status="pending", created_at=old))
+    db_session.add(ChatMessage(session_hash="h", text="свежее", status="pending"))
+    await db_session.commit()
+    assert await svc.expire_held(db_session) == 1
+    statuses = sorted((await db_session.execute(select(ChatMessage.status))).scalars().all())
+    assert statuses == ["hidden", "pending"]
+
+
+async def test_trusted_reporter_counts_double(client, db_session, monkeypatch):
+    monkeypatch.setattr(config, "CHAT_REPORT_HIDE", 2)
+    monkeypatch.setattr(svc, "_notify_moderator", lambda *a: None)
+    body = (await _post(client, "c-target", "Обычное сообщение для жалобы")).json()
+    trusted = session_headers("c-trusted")
+    await client.get("/api/chat", headers=trusted)
+    from app.core.auth import hash_session_token
+
+    author = await db_session.get(ChatAuthor, hash_session_token(trusted["X-Session-Token"]))
+    author.published = 6
+    await db_session.commit()
+    res = (await client.post(f"/api/chat/{body['id']}/report", headers={**trusted, "X-Real-IP": "10.9.9.9"})).json()
+    assert res == {"accepted": True, "hidden": True}
+
+
+async def test_queue_command(db_session, client, monkeypatch):
+    sent = []
+
+    async def fake_review(mid, reason):
+        sent.append(mid)
+        return True
+
+    monkeypatch.setattr(config, "TELEGRAM_ADMIN_CHAT_ID", "42")
+    monkeypatch.setattr(telegram, "send_chat_for_review", fake_review)
+    monkeypatch.setattr(telegram, "schedule", lambda coro: sent.append("scheduled") or coro.close())
+    db_session.add(ChatMessage(session_hash="h", text="спорное", status="pending"))
+    await db_session.commit()
+    reply = await telegram.handle_update(db_session, {"message": {"chat": {"id": 42}, "text": "/chat_queue"}})
+    assert "В очереди 1" in reply and sent == ["scheduled"]

@@ -136,6 +136,7 @@ class ChatAuthor(Base):
     session_hash: Mapped[str] = mapped_column(String(128), primary_key=True)
     trust: Mapped[int] = mapped_column(Integer, default=100)
     strikes: Mapped[int] = mapped_column(Integer, default=0)
+    published: Mapped[int] = mapped_column(Integer, default=0)  # опубликованных сообщений — растёт доверие
     muted_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=None)
     first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
