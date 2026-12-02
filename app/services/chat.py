@@ -31,6 +31,7 @@ import httpx
 from sqlalchemy import delete, func, select
 
 from app.core import config
+from app.services import chat_guard
 from app.services.moderation import find_text_violation
 
 logger = logging.getLogger("worldfir.chat")
@@ -434,6 +435,42 @@ async def post_message(session, session_hash: str, net: str, raw_text: str, city
         await session.commit()
         raise ChatError(422, violation)
 
+    # Модератор без ИИ: оценка риска по признакам → allow / hold / reject
+    verdict = chat_guard.assess(text, author=session_hash, published=author.published or 0, trust=author.trust)
+    if verdict.action == "reject":
+        msg.status = "rejected"
+        msg.reason = f"{verdict.summary} [{verdict.score}]"[:200]
+        session.add(msg)
+        penalize(author, PENALTY_RULES)
+        await session.commit()
+        raise ChatError(422, verdict.message)
+
+    if verdict.action == "hold":
+        if ai_available():
+            pass  # спорное решит ИИ (moderate_now)
+        elif moderator_available():
+            msg.reason = f"На проверке у модератора: {verdict.summary} [{verdict.score}]"[:200]
+            session.add(msg)
+            await session.commit()
+            _notify_moderator(msg.id, msg.reason)
+            return dto(msg)
+        else:
+            # модератора нет — мягкий отказ без штрафа: человек может переформулировать
+            msg.status = "rejected"
+            msg.reason = f"Спорное, модератора нет: {verdict.summary} [{verdict.score}]"[:200]
+            session.add(msg)
+            await session.commit()
+            raise ChatError(422, verdict.message)
+
+    if not ai_available():
+        # без ИИ чистое сообщение публикуется сразу
+        msg.status = "visible"
+        session.add(msg)
+        _mark_published(author)
+        await session.commit()
+        queue_visible(msg)
+        return dto(msg)
+
     session.add(msg)
     await session.commit()
     _spawn(_moderate(msg.id))
@@ -467,6 +504,7 @@ async def moderate_now(session, message_id: str, client: httpx.AsyncClient | Non
     if ok is True:
         state.ai_ok += 1
         msg.status = "visible"
+        _mark_published(await get_author(session, msg.session_hash))
     elif ok is False:
         state.ai_blocked += 1
         msg.status = "hidden"
@@ -475,16 +513,31 @@ async def moderate_now(session, message_id: str, client: httpx.AsyncClient | Non
         penalize(author, PENALTY_AI)
     else:
         state.ai_failed += 1
-        if state.strict:
-            msg.reason = "ИИ недоступен — ждёт модератора"
+        if state.strict or (msg.reason or "").startswith("На проверке"):
+            msg.reason = msg.reason or "ИИ недоступен — ждёт модератора"
         else:
             msg.status = "visible"
+            _mark_published(await get_author(session, msg.session_hash))
     await session.commit()
     if msg.status == "visible":
         queue_visible(msg)
     elif msg.status in ("hidden", "pending"):
         _notify_moderator(msg.id, msg.reason or "")
     return msg.status
+
+
+def moderator_available() -> bool:
+    from app.services import telegram as tg
+
+    return bool(config.TELEGRAM_ADMIN_CHAT_ID) and tg.enabled()
+
+
+def ai_available() -> bool:
+    return bool(config.OPENROUTER_API_KEY)
+
+
+def _mark_published(author) -> None:
+    author.published = (author.published or 0) + 1
 
 
 def _notify_moderator(message_id: str, reason: str) -> None:
@@ -508,6 +561,25 @@ async def delete_own(session, session_hash: str, message_id: str) -> None:
         queue_removed(message_id)
 
 
+async def report_weight(session, message_id: str) -> int:
+    """Вес жалоб: одна сеть — один голос; проверенный автор (≥5 сообщений, репутация ≥90) — два."""
+    from app.models import ChatAuthor, ChatReport
+
+    rows = (
+        await session.execute(
+            select(ChatReport.reporter_net, ChatReport.reporter_hash, ChatAuthor.published, ChatAuthor.trust)
+            .outerjoin(ChatAuthor, ChatAuthor.session_hash == ChatReport.reporter_hash)
+            .where(ChatReport.message_id == message_id)
+        )
+    ).all()
+    per_net: dict[str, int] = {}
+    for net, rhash, published, trust in rows:
+        key = net or rhash
+        w = 2 if (published or 0) >= 5 and (trust or 0) >= 90 else 1
+        per_net[key] = max(per_net.get(key, 0), w)
+    return sum(per_net.values())
+
+
 async def report(session, message_id: str, reporter_hash: str, net: str) -> dict:
     from sqlalchemy.exc import IntegrityError
 
@@ -525,10 +597,7 @@ async def report(session, message_id: str, reporter_hash: str, net: str) -> dict
         await session.rollback()
         return {"accepted": False, "hidden": False}
     msg.reports_count += 1
-    who = func.coalesce(func.nullif(ChatReport.reporter_net, ""), ChatReport.reporter_hash)
-    distinct = (
-        await session.execute(select(func.count(func.distinct(who))).where(ChatReport.message_id == message_id))
-    ).scalar_one()
+    distinct = await report_weight(session, message_id)
     hidden = False
     if distinct >= config.CHAT_REPORT_HIDE:
         msg.status = "hidden"
@@ -555,6 +624,8 @@ async def moderator_action(session, action: str, message_id: str) -> str:
         was = msg.status
         msg.status = "visible"
         msg.reason = None
+        if was != "visible":
+            _mark_published(author)
         await session.commit()
         if was != "visible":
             queue_visible(msg)
@@ -598,11 +669,40 @@ async def stats(session) -> dict:
         "strict": state.strict,
         "cooldown_s": state.cooldown_s,
         "ai": bool(config.OPENROUTER_API_KEY),
+        "moderator": moderator_available(),
         "day": {status: n for status, n in rows},
         "ai_ok": state.ai_ok,
         "ai_blocked": state.ai_blocked,
         "ai_failed": state.ai_failed,
     }
+
+
+async def expire_held(session, now: datetime | None = None) -> int:
+    """Спорные без решения модератора дольше CHAT_HOLD_HOURS — скрываются."""
+    from app.models import ChatMessage
+
+    border = (now or _now()) - timedelta(hours=config.CHAT_HOLD_HOURS)
+    rows = (
+        await session.execute(select(ChatMessage).where(ChatMessage.status == "pending", ChatMessage.created_at < border))
+    ).scalars().all()
+    for m in rows:
+        m.status = "hidden"
+        m.reason = "Не дождалось решения модератора"
+    if rows:
+        await session.commit()
+    return len(rows)
+
+
+async def pending_queue(session, limit: int = 10) -> list[str]:
+    from app.models import ChatMessage
+
+    return list(
+        (
+            await session.execute(
+                select(ChatMessage.id).where(ChatMessage.status == "pending").order_by(ChatMessage.created_at).limit(limit)
+            )
+        ).scalars()
+    )
 
 
 async def purge_old(session) -> int:

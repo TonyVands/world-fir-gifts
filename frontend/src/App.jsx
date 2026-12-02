@@ -3896,8 +3896,8 @@ export default function App() {
       starRays.scale.setScalar(9);
       topStarGroup.add(starRays);
       starRaysRef = starRays;
-      // звезда садится прямо на верхушку-«лидер», без зазора над стволом
-      topStarGroup.position.y = 59.9;
+      // звезда садится на острие верхушки-«лидера» (он заканчивается на ~59.7)
+      topStarGroup.position.y = 60.3;
 
       // киношная глубина резкости: ель в фокусе, верх и низ кадра мягко размыты
       const hBlur = new ShaderPass(HorizontalTiltShiftShader);

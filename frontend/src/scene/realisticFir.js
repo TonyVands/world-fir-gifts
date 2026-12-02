@@ -14,9 +14,23 @@ const GROUND_Y = -4.0;
 // Верх снежного поля (цилиндр поляны: центр -4, высота 2.6)
 export const SNOW_Y = -2.7;
 
+// Верхние TOP_TAPER единиц кроны сходятся к острию под звездой (без «плоской шляпы»).
+// Шары висят ниже (DISPLAY_TOP_Y = 6.2 → мир 53.8), их места не меняются.
+export const TOP_TAPER = 7;
+const TIP_RADIUS = 0.22;
+
+function baseEnvelope(y) {
+  return 1.85 + y * 0.24 + 0.35 * Math.sqrt(y);
+}
+
 export function envelopeRadius(yH) {
   const y = Math.max(0, yH);
-  return 1.85 + y * 0.24 + 0.35 * Math.sqrt(y);
+  if (y >= TOP_TAPER) return baseEnvelope(y);
+  // плавный (без излома) переход: на границе совпадает и радиус, и наклон
+  const edge = baseEnvelope(TOP_TAPER);
+  const t = y / TOP_TAPER;
+  const s = t * t * (3 - 2 * t) * 0.55 + t * 0.45;
+  return TIP_RADIUS + (edge - TIP_RADIUS) * s;
 }
 
 export function mulberry32(seed) {
@@ -317,7 +331,8 @@ export function createRealisticFir({ isMobile = false } = {}) {
   let whorlIdx = 0;
   const addWhorl = (y, { extraDroop = 0, lenMul = 1, countMul = 1 } = {}) => {
     const yH = 60 - y;
-    const R = (envelopeRadius(yH) + 1.25) * lenMul;
+    // запас длины лап (+1.25) у вершины сходит на нет вместе с кроной
+    const R = (envelopeRadius(yH) + 1.25 * Math.min(1, yH / TOP_TAPER)) * lenMul;
     // число веток растёт с окружностью кроны — внизу нет «проплешин»
     // у верхушки ветки короткие — делаем мутовки гуще, чтобы не просвечивал ствол
     const topBoost = yH < 18 ? 1.6 : yH < 30 ? 1.25 : 1;
@@ -328,7 +343,12 @@ export function createRealisticFir({ isMobile = false } = {}) {
     for (let i = 0; i < count; i++) {
       const a = offset + (i / count) * Math.PI * 2 + (rnd() - 0.5) * 0.35;
       const L = R * (0.88 + rnd() * 0.16);
-      const droop = L * (0.1 + 0.26 * Math.min(1, yH / 60)) + rnd() * 0.4 + extraDroop;
+      let droop = L * (0.1 + 0.26 * Math.min(1, yH / 60)) + rnd() * 0.4 + extraDroop;
+      // у макушки лапы не свисают, а тянутся вверх — складываются в шпиль под звездой
+      if (yH < TOP_TAPER) {
+        const k = 1 - yH / TOP_TAPER;
+        droop = droop * (1 - k) - L * 0.7 * k;
+      }
       const base = new THREE.Vector3(Math.cos(a) * 0.4, y, Math.sin(a) * 0.4);
       const tip = new THREE.Vector3(Math.cos(a) * L, Math.max(SNOW_Y + 0.25, y - droop), Math.sin(a) * L);
       layBranch({
@@ -357,24 +377,32 @@ export function createRealisticFir({ isMobile = false } = {}) {
     }
     whorlIdx++;
   };
-  for (let y = TREE_TOP_Y - 1.2; y > SNOW_Y + 3.2; y -= whorlStep * (0.85 + rnd() * 0.3)) {
+  // у вершины мутовки чаще: короткие лапы не дают просветов и складываются в острый конус
+  for (let y = TREE_TOP_Y - 0.6; y > SNOW_Y + 3.2; ) {
     addWhorl(y);
+    const yH = 60 - y;
+    const near = yH < TOP_TAPER + 2 ? 0.45 + 0.55 * Math.min(1, yH / (TOP_TAPER + 2)) : 1;
+    y -= whorlStep * near * (0.85 + rnd() * 0.3);
   }
   // «Юбка»: густые поникшие лапы у самого снега закрывают ствол и низ кроны
   for (const y of [SNOW_Y + 2.7, SNOW_Y + 1.8, SNOW_Y + 1.0]) {
     addWhorl(y, { extraDroop: 0.8, lenMul: 1.04, countMul: 1.15 });
   }
-  // верхушка-«лидер»
-  // (побеги вдоль верхних ~2.5 единиц ствола, чтобы он не торчал голым под звездой)
-  for (let i = 0; i < 10; i++) {
-    const t = i / 10;
+  // верхушка-«лидер»: побеги вдоль верхних ~4 единиц ствола, кверху короче и стройнее,
+  // до самого основания звезды — ствол под звездой не виден
+  const leaderN = isMobile ? 18 : 26;
+  for (let i = 0; i < leaderN; i++) {
+    const t = i / (leaderN - 1);
+    const y = TREE_TOP_Y - 3.6 + t * 4.3;
+    const spread = 0.75 * (1 - t) + 0.12;
+    const a = i * 2.39996;
     pushSpray(
-      new THREE.Vector3(0, TREE_TOP_Y - 2.4 + t * 2.4, 0),
-      new THREE.Vector3((rnd() - 0.5) * 0.7, 1, (rnd() - 0.5) * 0.7).normalize(),
-      1.25 - t * 0.6,
-      0.85,
+      new THREE.Vector3(Math.cos(a) * 0.08 * (1 - t), y, Math.sin(a) * 0.08 * (1 - t)),
+      new THREE.Vector3(Math.cos(a) * spread, 1, Math.sin(a) * spread).normalize(),
+      1.15 - t * 0.7,
+      0.9,
       false,
-      0
+      Math.max(0, 60 - y)
     );
   }
 
@@ -433,10 +461,11 @@ export function createRealisticFir({ isMobile = false } = {}) {
 
   // --- ствол, тёмная сердцевина и ветки-«кости» ---
   const trunk = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.22, 1.35, TREE_TOP_Y - GROUND_Y + 2, 14),
+    new THREE.CylinderGeometry(0.16, 1.35, TREE_TOP_Y - GROUND_Y - 1, 14),
     new THREE.MeshStandardMaterial({ color: "#3a2416", roughness: 0.95 })
   );
-  trunk.position.y = (TREE_TOP_Y + GROUND_Y) / 2 - 1;
+  // ствол кончается внутри кроны (~57), выше — только хвоя «лидера»: голой палки под звездой нет
+  trunk.position.y = (TREE_TOP_Y + GROUND_Y) / 2 - 2.5;
   group.add(trunk);
 
   // Тёмный внутренний объём: сквозь хвою не просвечивает небо, крона глубже

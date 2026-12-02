@@ -68,7 +68,8 @@ CHAT_PER_IP_MIN = max(1, _env_int("CHAT_PER_IP_MIN", 12))  # сообщений 
 CHAT_NEWCOMER_WAIT_S = max(0, _env_int("CHAT_NEWCOMER_WAIT_S", 60))  # карантин: писать — через N с после входа в чат
 CHAT_REPORT_HIDE = max(1, _env_int("CHAT_REPORT_HIDE", 3))  # жалоб с разных сетей, чтобы скрыть сообщение
 CHAT_RETENTION_DAYS = max(1, _env_int("CHAT_RETENTION_DAYS", 365))
-CHAT_STRICT = _env_bool("CHAT_STRICT", False)  # без ответа ИИ — сообщение ждёт модератора
+CHAT_STRICT = _env_bool("CHAT_STRICT", False)
+CHAT_HOLD_HOURS = max(1, _env_int("CHAT_HOLD_HOURS", 6))  # спорное без решения модератора скрывается через N ч  # без ответа ИИ — сообщение ждёт модератора
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
 CHAT_AI_MODELS = [
     m.strip()
