@@ -811,6 +811,7 @@ export function GiftWorkshopModal({
   const [waxSeal, setWaxSeal] = useState("owl");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
+  const [submitSuccess, setSubmitSuccess] = useState(false);
   // 152-ФЗ: три отдельных отметки, ни одна не стоит заранее.
   // Хуки обязаны стоять ДО «if (!isOpen) return null» — иначе React #310
   // («Rendered more hooks…») роняет всё приложение при открытии мастерской.
@@ -1038,6 +1039,7 @@ export function GiftWorkshopModal({
     if (!canSubmit) return;
     setIsSubmitting(true);
     setSubmitError("");
+    setSubmitSuccess(false);
     try {
       await (isEdit ? onGiftUpdated : onGiftCreated)({
       snowglobe: {
@@ -1073,6 +1075,7 @@ export function GiftWorkshopModal({
       },
       ...(isEdit ? {} : { pd_consent: pdConsent, publish_consent: publishConsent, terms_accepted: termsAccepted }),
       });
+      setSubmitSuccess(true);
       onClose();
     } catch (err) {
       setSubmitError(err?.message || "Не удалось повесить шар. Попробуйте ещё раз.");
