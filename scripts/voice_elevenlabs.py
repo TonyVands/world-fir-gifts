@@ -144,7 +144,7 @@ def main() -> None:
         print("Все фразы уже озвучены. Для переозвучки добавьте --force.")
         return
     chars = sum(len(p["text"]) for p in todo)
-    print(f"К озвучке фраз: {len(todo)}, {chars} символов (≈ столько же кредитов ElevenLabs).")
+    print(f"К озвучке фраз: {len(todo)}, {chars} символов (~ столько же кредитов ElevenLabs).")
     if args.dry_run:
         for p in todo:
             print(f"  {p['id']}: {p['text']}")
