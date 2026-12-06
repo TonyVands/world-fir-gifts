@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import VoxelPaintEditor from "./VoxelPaintEditor.jsx";
 import { SEASON_YEAR } from "../lib/season.js";
 import { inspectVoxelGeometrySafety } from "../lib/voxelSafety.js";
@@ -7,6 +7,7 @@ import { ADVENT_VOICES } from "../lib/advent.js";
 import { CIRCLE_OF_FIFTHS_SECTORS, DEFAULT_VOICES, DRUM_GROOVE_PRESETS, DRUM_INSTRUMENTS, GUIDED_CIRCLE_PROGRESSIONS, MELODY_PRESETS, NOTE_META, SCALE_MODES, VOICE_BY_ID, VOICE_OPTIONS, build16StepTracksFrom4Bars, harmonizeOrchestraFromWish, musicBoxSynth, normalizeTrackTo16Steps, quantizeTrackToScale } from "../lib/music.js";
 import { BASE_MAT_COLOR_MAP, TOTEM_PETS, VOXEL_BLUEPRINTS, VOXEL_PALETTE, WISH_INSPIRATION_PROMPTS, computeAntiSybilScoreDetails } from "../lib/craft.js";
 import { glassPanel } from "./styles.js";
+import { loadDraft, saveDraft, clearDraft } from "../lib/workshopDraft.js";
 
 // ============================================================================
 // 4. МОДАЛЬНОЕ ОКНО МАСТЕРСКОЙ 3D-ШАРА, КВИНТОВОГО КРУГА И 5 ДОРОЖЕК (v14.0)
@@ -860,6 +861,95 @@ export function GiftWorkshopModal({
     setWaxSeal(g?.packaging?.wax_seal_stamp || "owl");
   }, [isOpen, editGift]);
 
+  // --- Автосохранение прогресса в localStorage ---
+  const [progressRestored, setProgressRestored] = useState(false);
+  const AUTOSAVE_KEY = "giftworkshop_autosave";
+  const AUTOSAVE_INTERVAL = 1500; // 1.5 секунды
+
+  // Собираем текущее состояние формы в объект для сохранения
+  const collectFormState = useCallback(() => ({
+    voxels: voxels.map(v => ({ ...v })),
+    baseMaterial,
+    glitterColor,
+    engravingText,
+    tempoBpm,
+    celestaTrack: [...celestaTrack],
+    harpTrack: [...harpTrack],
+    celloTrack: [...celloTrack],
+    fluteTrack: [...fluteTrack],
+    drumTrack: [...drumTrack],
+    voices: { ...voices },
+    teaserTag,
+    secretWish,
+    authorName,
+    city,
+    totemPet,
+    boxShape,
+    waxSeal,
+    stepTab,
+  }), [voxels, baseMaterial, glitterColor, engravingText, tempoBpm,
+       celestaTrack, harpTrack, celloTrack, fluteTrack, drumTrack,
+       voices, teaserTag, secretWish, authorName, city, totemPet,
+       boxShape, waxSeal, stepTab]);
+
+  // Восстановление прогресса при открытии (только для нового подарка)
+  useEffect(() => {
+    if (!isOpen || editGift) return;
+    try {
+      const saved = localStorage.getItem(AUTOSAVE_KEY);
+      if (saved) {
+        const data = JSON.parse(saved);
+        setVoxels(data.voxels || [...VOXEL_BLUEPRINTS[0].blocks]);
+        setBaseMaterial(data.baseMaterial || "mahogany");
+        setGlitterColor(data.glitterColor || "#fde047");
+        setEngravingText(data.engravingText || `Ручная работа • ${SEASON_YEAR}`);
+        setTempoBpm(data.tempoBpm || 104);
+        setCelestaTrack(data.celestaTrack || [...MELODY_PRESETS[0].celesta]);
+        setHarpTrack(data.harpTrack || [...MELODY_PRESETS[0].harp]);
+        setCelloTrack(data.celloTrack || [...MELODY_PRESETS[0].cello]);
+        setFluteTrack(data.fluteTrack || [...MELODY_PRESETS[0].flute]);
+        setDrumTrack(data.drumTrack || [...MELODY_PRESETS[0].drum_track]);
+        setVoices(data.voices || { ...DEFAULT_VOICES, celesta: "musicbox" });
+        setTeaserTag(data.teaserTag || "Тёплый маяк Севера");
+        setSecretWish(data.secretWish || WISH_INSPIRATION_PROMPTS[0].text);
+        setAuthorName(data.authorName || "Хранитель Огня");
+        setCity(data.city || "Санкт-Петербург");
+        setTotemPet(data.totemPet || TOTEM_PETS[0]);
+        setBoxShape(data.boxShape || "cube");
+        setWaxSeal(data.waxSeal || "owl");
+        setStepTab(data.stepTab || 0);
+        setProgressRestored(true);
+        setTimeout(() => setProgressRestored(false), 3000);
+      }
+    } catch {
+      // Игнорируем ошибки парсинга
+    }
+  }, [isOpen, editGift]);
+
+  // Автосохранение каждые 1.5 секунды (только для нового подарка)
+  useEffect(() => {
+    if (!isOpen || editGift) return;
+    const interval = setInterval(() => {
+      try {
+        localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(collectFormState()));
+      } catch {
+        // localStorage может быть недоступен
+      }
+    }, AUTOSAVE_INTERVAL);
+    return () => clearInterval(interval);
+  }, [isOpen, editGift, collectFormState]);
+
+  // Очистка автосохранения при успешной отправке
+  useEffect(() => {
+    if (submitSuccess) {
+      try {
+        localStorage.removeItem(AUTOSAVE_KEY);
+      } catch {
+        // Игнорируем
+      }
+    }
+  }, [submitSuccess]);
+
   if (!isOpen) return null;
 
   const voxelSafety = inspectVoxelGeometrySafety(voxels);
@@ -1391,14 +1481,34 @@ export function GiftWorkshopModal({
               : ""}
           </div>
           {isLast ? (
-            <button
-              type="button"
-              disabled={!canSubmit}
-              onClick={handleSubmit}
-              className="px-5 py-2.5 rounded-xl bg-amber-300 hover:bg-amber-200 disabled:opacity-40 text-slate-950 font-semibold text-sm"
-            >
-              {isSubmitting ? (isEdit ? "Сохраняем…" : "Вешаем…") : isEdit ? "💾 Сохранить шар" : "🎄 Повесить на Ёлку"}
-            </button>
+            <div className="flex flex-col sm:flex-row gap-2">
+              {progressRestored && (
+                <span className="text-xs text-emerald-400/80 flex items-center gap-1">
+                  <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 24 24">
+                    <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/>
+                  </svg>
+                  Прогресс восстановлен
+                </span>
+              )}
+              <button
+                type="button"
+                disabled={!canSubmit}
+                onClick={handleSubmit}
+                className="px-5 py-2.5 rounded-xl bg-amber-300 hover:bg-amber-200 disabled:opacity-40 text-slate-950 font-semibold text-sm flex-1"
+              >
+                {isSubmitting ? (isEdit ? "Сохраняем…" : "Вешаем…") : isEdit ? "💾 Сохранить шар" : "🎄 Повесить на Ёлку"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  clearDraft();
+                  closeWorkshop();
+                }}
+                className="px-3 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-slate-200 font-semibold text-xs sm:text-sm"
+              >
+                Отмена
+              </button>
+            </div>
           ) : (
             <button
               type="button"
