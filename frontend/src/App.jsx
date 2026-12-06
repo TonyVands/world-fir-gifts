@@ -46,6 +46,44 @@ const WELCOME_SEEN_KEY = "wfg_welcome_seen_v1";
 const UNLOCK_TARGET_MS = new Date("2026-12-31T23:59:59Z").getTime();
 
 // ============================================================================
+// 1.05. АВТОСОХРАНЕНИЕ ПРОГРЕССА ПРИ СОЗДАНИИ ШАРА
+// ============================================================================
+const DRAFT_KEY = "wfg_gift_draft_v1";
+
+function loadDraft() {
+  try {
+    const raw = localStorage.getItem(DRAFT_KEY);
+    if (!raw) return null;
+    const draft = JSON.parse(raw);
+    const age = Date.now() - (draft._savedAt || 0);
+    if (age > 24 * 60 * 60 * 1000) {
+      localStorage.removeItem(DRAFT_KEY);
+      return null;
+    }
+    return draft;
+  } catch {
+    return null;
+  }
+}
+
+function saveDraft(draft) {
+  try {
+    localStorage.setItem(DRAFT_KEY, JSON.stringify({
+      ...draft,
+      _savedAt: Date.now(),
+    }));
+  } catch (e) {
+    /* хранилище недоступно */
+  }
+}
+
+function clearDraft() {
+  try {
+    localStorage.removeItem(DRAFT_KEY);
+  } catch (e) {}
+}
+
+// ============================================================================
 // 1.1. РОЖДЕСТВЕНСКИЕ ПРЕСЕТЫ ПОГОДЫ И АТМОСФЕРЫ (v14.0)
 // ============================================================================
 const CHRISTMAS_ATMOSPHERE_PRESETS = [
@@ -2275,6 +2313,83 @@ function GiftWorkshopModal({ isOpen, onClose, onGiftCreated, remainingGifts = nu
   const [waxSeal, setWaxSeal] = useState("owl");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
+  const [restoredProgress, setRestoredProgress] = useState(false);
+
+  // Загружаем сохранённый прогресс при открытии модалки
+  useEffect(() => {
+    if (!isOpen) return;
+    const saved = loadDraft();
+    if (saved) {
+      setVoxels(saved.voxels || [...VOXEL_BLUEPRINTS[0].blocks]);
+      setBaseMaterial(saved.baseMaterial || "mahogany");
+      setGlitterColor(saved.glitterColor || "#fde047");
+      setEngravingText(saved.engravingText || "Ручная работа • 2026");
+      setScaleId(saved.scaleId || "pentatonic");
+      setTempoBpm(saved.tempoBpm || 104);
+      setCelestaTrack(saved.celestaTrack || [...MELODY_PRESETS[0].celesta]);
+      setHarpTrack(saved.harpTrack || [...MELODY_PRESETS[0].harp]);
+      setCelloTrack(saved.celloTrack || [...MELODY_PRESETS[0].cello]);
+      setFluteTrack(saved.fluteTrack || [...MELODY_PRESETS[0].flute]);
+      setDrumTrack(saved.drumTrack || [...MELODY_PRESETS[0].drums]);
+      setTonicSectorIdx(saved.tonicSectorIdx || 0);
+      setActiveBarIdx(saved.activeBarIdx || 0);
+      setBarSlots(saved.barSlots || [
+        { sectorIdx: 0, ring: "major", label: "C" },
+        { sectorIdx: 1, ring: "major", label: "G" },
+        { sectorIdx: 0, ring: "minor", label: "Am" },
+        { sectorIdx: 11, ring: "major", label: "F" },
+      ]);
+      setAiMoodPrompt(saved.aiMoodPrompt || "Сказочный рождественский вальс со снежными бубенцами");
+      setTeaserTag(saved.teaserTag || "Тёплый маяк Севера");
+      setSecretWish(saved.secretWish || WISH_INSPIRATION_PROMPTS[0].text);
+      setAuthorName(saved.authorName || "Хранитель Огня");
+      setCity(saved.city || "Санкт-Петербург");
+      setTotemPet(saved.totemPet || TOTEM_PETS[0]);
+      setContactHandle(saved.contactHandle || "");
+      setBoxShape(saved.boxShape || "cube");
+      setWaxSeal(saved.waxSeal || "owl");
+      setStepTab(saved.stepTab || 0);
+      setRestoredProgress(true);
+      setTimeout(() => setRestoredProgress(false), 4000);
+    }
+  }, [isOpen]);
+
+  // Автосохранение при изменении данных
+  useEffect(() => {
+    if (!isOpen) return;
+    const timer = setTimeout(() => {
+      saveDraft({
+        voxels,
+        baseMaterial,
+        glitterColor,
+        engravingText,
+        scaleId,
+        tempoBpm,
+        celestaTrack,
+        harpTrack,
+        celloTrack,
+        fluteTrack,
+        drumTrack,
+        tonicSectorIdx,
+        activeBarIdx,
+        barSlots,
+        aiMoodPrompt,
+        teaserTag,
+        secretWish,
+        authorName,
+        city,
+        totemPet,
+        contactHandle,
+        boxShape,
+        waxSeal,
+        stepTab,
+      });
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [isOpen, voxels, baseMaterial, glitterColor, engravingText, scaleId, tempoBpm,
+      celestaTrack, harpTrack, celloTrack, fluteTrack, drumTrack,
+      tonicSectorIdx, activeBarIdx, barSlots, aiMoodPrompt, teaserTag,
+      secretWish, authorName, city, totemPet, contactHandle, boxShape, waxSeal, stepTab]);
 
   if (!isOpen) return null;
 
@@ -3054,14 +3169,35 @@ function GiftWorkshopModal({ isOpen, onClose, onGiftCreated, remainingGifts = nu
               </button>
             )}
           </div>
-          <button
-            type="button"
-            disabled={!canSubmit}
-            onClick={handleSubmit}
-            className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-400 to-yellow-500 disabled:opacity-40 text-slate-950 font-bold text-xs sm:text-sm shadow-lg"
-          >
-            {isSubmitting ? "Вешаем шар…" : "🎄 Повесить хрустальный шар на Всемирную ёлку"}
-          </button>
+          <div className="flex flex-col sm:flex-row gap-2">
+            {restoredProgress && (
+              <span className="text-xs text-emerald-400/80 flex items-center gap-1">
+                <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 24 24">
+                  <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/>
+                </svg>
+                Прогресс восстановлен
+              </span>
+            )}
+            <button
+              type="button"
+              disabled={!canSubmit}
+              onClick={handleSubmit}
+              className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-400 to-yellow-500 disabled:opacity-40 text-slate-950 font-bold text-xs sm:text-sm shadow-lg flex-1"
+            >
+              {isSubmitting ? "Вешаем шар…" : "🎄 Повесить хрустальный шар на Всемирную ёлку"}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                clearDraft();
+                musicBoxSynth.stop();
+                onClose();
+              }}
+              className="px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs sm:text-sm shadow-lg"
+            >
+              Отмена
+            </button>
+          </div>
         </div>
       </div>
     </div>
