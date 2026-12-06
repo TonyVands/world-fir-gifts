@@ -76,7 +76,14 @@ export function normalizeForModeration(raw) {
 }
 
 function matchToken(variant) {
-  if (ALLOW_WORDS.has(variant) || ALLOW_PREFIXES.some((p) => variant.startsWith(p))) {
+  if (ALLOW_WORDS.has(variant)) return null;
+  const allowed = ALLOW_PREFIXES.find((p) => variant.startsWith(p));
+  if (allowed !== undefined) {
+    // «спорный» — можно, «спорно»+мат склейкой — нельзя: остаток после корня проверяем по подстрокам
+    const rest = variant.slice(allowed.length);
+    for (const cat of CATEGORIES) {
+      if (cat.substrings.some((s) => rest.includes(s))) return cat.title;
+    }
     return null;
   }
   for (const cat of CATEGORIES) {

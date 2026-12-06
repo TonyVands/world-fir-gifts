@@ -1,0 +1,9 @@
+{
+  "comment": "Poly Haven CC0 HDRI, 1K; яркость приведена к процедурному небу своего времени суток. Только освещение и отражения, не фон.",
+  "files": [
+    "winter_evening_1k.hdr",
+    "night_bridge_1k.hdr",
+    "winter_lake_01_1k.hdr",
+    "snowy_park_01_1k.hdr"
+  ]
+}

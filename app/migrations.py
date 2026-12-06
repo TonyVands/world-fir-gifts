@@ -95,8 +95,84 @@ def _create_index(conn: Connection, ddl: str, name: str) -> None:
         logger.error("[Migrate] Не удалось создать индекс %s: %s", name, exc)
 
 
+def _add_gift_edited_at(conn: Connection) -> None:
+    if "edited_at" in _columns(conn, "gifts"):
+        return
+    col_type = "TIMESTAMP WITH TIME ZONE" if conn.dialect.name == "postgresql" else "DATETIME"
+    conn.execute(text(f"ALTER TABLE gifts ADD COLUMN edited_at {col_type} NULL"))
+    logger.info("[Migrate] gifts.edited_at добавлена.")
+
+
+def _add_user_consent(conn: Connection) -> None:
+    cols = _columns(conn, "users")
+    col_type = "TIMESTAMP WITH TIME ZONE" if conn.dialect.name == "postgresql" else "DATETIME"
+    if "consent_version" not in cols:
+        conn.execute(text("ALTER TABLE users ADD COLUMN consent_version VARCHAR(20) NULL"))
+        logger.info("[Migrate] users.consent_version добавлена.")
+    if "consent_at" not in cols:
+        conn.execute(text(f"ALTER TABLE users ADD COLUMN consent_at {col_type} NULL"))
+        logger.info("[Migrate] users.consent_at добавлена.")
+
+
+def _add_memorial_ball(conn: Connection) -> None:
+    cols = _columns(conn, "memorials")
+    if not cols:
+        return
+    if "energy" not in cols:
+        conn.execute(text("ALTER TABLE memorials ADD COLUMN energy VARCHAR(16) NOT NULL DEFAULT 'light'"))
+        logger.info("[Migrate] memorials.energy добавлена.")
+    if "melody" not in cols:
+        conn.execute(text("ALTER TABLE memorials ADD COLUMN melody VARCHAR(24) NOT NULL DEFAULT 'quiet_candle'"))
+        logger.info("[Migrate] memorials.melody добавлена.")
+    if "melody_custom" not in cols:
+        conn.execute(text("ALTER TABLE memorials ADD COLUMN melody_custom JSON NULL"))
+        logger.info("[Migrate] memorials.melody_custom добавлена.")
+
+
+def _add_memorial_kin(conn: Connection) -> None:
+    cols = _columns(conn, "memorials")
+    if not cols:
+        return
+    if "kin_token" not in cols:
+        conn.execute(text("ALTER TABLE memorials ADD COLUMN kin_token VARCHAR(32) NOT NULL DEFAULT ''"))
+        logger.info("[Migrate] memorials.kin_token добавлена.")
+    if "kin_count" not in cols:
+        conn.execute(text("ALTER TABLE memorials ADD COLUMN kin_count INTEGER NOT NULL DEFAULT 0"))
+        logger.info("[Migrate] memorials.kin_count добавлена.")
+
+
+def _add_report_net(conn: Connection) -> None:
+    if "reporter_net" in _columns(conn, "gift_reports"):
+        return
+    conn.execute(text("ALTER TABLE gift_reports ADD COLUMN reporter_net VARCHAR(32) NOT NULL DEFAULT ''"))
+    logger.info("[Migrate] gift_reports.reporter_net добавлена.")
+
+
+def _add_memorial_ots_block(conn: Connection) -> None:
+    if "ots_block" in _columns(conn, "memorials"):
+        return
+    conn.execute(text("ALTER TABLE memorials ADD COLUMN ots_block INTEGER NULL"))
+    logger.info("[Migrate] memorials.ots_block добавлена.")
+
+
+def _add_chat_author_published(conn: Connection) -> None:
+    if not inspect(conn).has_table("chat_authors"):
+        return  # таблицу создаст create_all уже с колонкой
+    if "published" in _columns(conn, "chat_authors"):
+        return
+    conn.execute(text("ALTER TABLE chat_authors ADD COLUMN published INTEGER NOT NULL DEFAULT 0"))
+    logger.info("[Migrate] chat_authors.published добавлена.")
+
+
 def run_migrations(conn: Connection) -> None:
     _add_is_demo(conn)
+    _add_chat_author_published(conn)
+    _add_memorial_ots_block(conn)
+    _add_report_net(conn)
+    _add_memorial_ball(conn)
+    _add_memorial_kin(conn)
+    _add_user_consent(conn)
+    _add_gift_edited_at(conn)
     _mark_demo_users(conn)
     _hash_legacy_fingerprints(conn)
     _drop_demo_ring(conn)

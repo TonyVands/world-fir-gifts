@@ -4,13 +4,72 @@ import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
+import { HorizontalTiltShiftShader } from "three/examples/jsm/shaders/HorizontalTiltShiftShader.js";
+import { VerticalTiltShiftShader } from "three/examples/jsm/shaders/VerticalTiltShiftShader.js";
+import { createRealisticFir, createCapLoopGeometry } from "./scene/realisticFir.js";
+import { createClearing } from "./scene/clearing.js";
+import { createVoxResidents } from "./scene/voxResidents.js";
+import { createDedMorozVoice } from "./lib/dedMorozVoice.js";
+
+// Голос Деда Мороза — один на страницу, создаётся при первом обращении
+let dedMorozVoiceSingleton = null;
+function getDedMorozVoice() {
+  if (!dedMorozVoiceSingleton) dedMorozVoiceSingleton = createDedMorozVoice();
+  return dedMorozVoiceSingleton;
+}
+import { createMemoryTier } from "./scene/memoryTier.js";
+import { SNOW_Y } from "./scene/realisticFir.js";
+import { TIME_OF_DAY, WEATHER_PRESETS, createAtmosphereController } from "./scene/atmosphere.js";
+import { createFireworks3D } from "./scene/fireworks3d.js";
+import { CHIMES_LEAD_S } from "./lib/bells.js";
+const MidnightShow = React.lazy(() => import("./ui/MidnightShow.jsx"));
+// Мастерская и студия — отдельный чанк: главный экран грузится быстрее,
+// а модуль подтягивается в простое браузера (prefetchWorkshop) или по первому клику.
+const loadWorkshop = () => import("./ui/GiftWorkshop.jsx");
+const GiftWorkshopModal = React.lazy(() => loadWorkshop().then((m) => ({ default: m.GiftWorkshopModal })));
+// Ярус памяти (портреты, композитор) — тоже по требованию.
+const MemorySheet = React.lazy(() => import("./ui/MemoryTier.jsx").then((m) => ({ default: m.MemorySheet })));
+function prefetchWorkshop() {
+  const run = () => loadWorkshop().catch(() => {});
+  if (typeof window === "undefined") return;
+  if ("requestIdleCallback" in window) window.requestIdleCallback(run, { timeout: 8000 });
+  else window.setTimeout(run, 4000);
+}
 import { computeDeterministicGenomeHash } from "./lib/genome.js";
-import { inspectVoxelGeometrySafety } from "./lib/voxelSafety.js";
-import { inspectContentSafety, normalizeForModeration } from "./lib/moderation.js";
+import { FALLBACK_UNLOCK_MS, SEASON_YEAR } from "./lib/season.js";
+import { glassPanel } from "./ui/styles.js";
+import GreetingWave from "./ui/GreetingWave.jsx";
+import { emitChat, emitGreetings } from "./lib/greetingBus.js";
+import {
+  ADVENT_DAYS,
+  adventStreak,
+  adventToday,
+  daysUntilAdvent,
+  loadOpened as loadAdventOpened,
+  saveOpened as saveAdventOpened,
+  unlockedItems as adventUnlockedItems,
+} from "./lib/advent.js";
 import {
   connectTreeEvents,
   createGift as apiCreateGift,
+  deleteMyData,
+  fetchWorldStats,
+  fetchMemorials,
+  fetchCandleLeaders as apiFetchCandleLeaders,
+  fetchCandleStatus as apiFetchCandleStatus,
+  fetchAchievements as apiFetchAchievements,
+  fetchCityLeaders as apiFetchCityLeaders,
+  fetchMyCollection as apiFetchMyCollection,
+  fetchTelegramStatus as apiFetchTelegramStatus,
+  createTelegramLink as apiCreateTelegramLink,
+  deleteTelegramLink as apiDeleteTelegramLink,
+  fetchMaxStatus as apiFetchMaxStatus,
+  createMaxLink as apiCreateMaxLink,
+  deleteMaxLink as apiDeleteMaxLink,
   fetchGifts as apiFetchGifts,
+  fetchMyGift as apiFetchMyGift,
+  updateGift as apiUpdateGift,
   fetchMyProfile as apiFetchMyProfile,
   fetchMyRing as apiFetchMyRing,
   fetchRingStatus as apiFetchRingStatus,
@@ -23,14 +82,13 @@ import {
   saveLitGiftIds,
 } from "./api.js";
 
-// ============================================================================
-// 1. CONSTANTS, VOXEL BLUEPRINTS & ORCHESTRA SYNTHESIZER (v10.0 CRYSTAL ORBS)
-// ============================================================================
-const GOLDEN_ANGLE_RAD = Math.PI * (3.0 - Math.sqrt(5.0));
-const GIFTS_PER_TIER = 12;
+import { GIFTS_PER_TIER, GOLDEN_ANGLE_RAD, VERTICAL_STEP_PER_GIFT, computeDisplaySlot, computeFibonacciSpiralSlot, generateProceduralGifts, getConeEnvelopeRadius } from "./lib/treeLayout.js";
+import { BASE_MAT_COLOR_MAP, VOXEL_BLUEPRINTS, WAX_SEALS, WAX_SEAL_MAP, computeAntiSybilScoreDetails } from "./lib/craft.js";
+import { buildNftRelicMetadata, generateStandalone3DCapsuleHtml, giftShareUrl, triggerBrowserFileDownload } from "./lib/relic.js";
+import { ALL_WEATHER, musicBoxSynth } from "./lib/music.js";
+import { VoxelSnowglobe3DViewer } from "./ui/SnowglobeViewer.jsx";
 const MAX_INSTANCES = 500;
 const MAX_TOTAL_TREE_VOXELS = 18000;
-const VERTICAL_STEP_PER_GIFT = 0.42;
 // Нижняя граница полёта камеры: земля (снежное поле) на y=-2.7, камера остаётся выше
 const MAX_SCROLL_DEPTH = 57;
 // Жёсткий барьер высоты камеры (идея из v16.1): никогда не провалиться под землю
@@ -43,45 +101,12 @@ const GIFT_ORB_SCALE = 1.65;
 const ZOOM_MIN = 0.5;
 const ZOOM_MAX = 1.3;
 const WELCOME_SEEN_KEY = "wfg_welcome_seen_v1";
-const UNLOCK_TARGET_MS = new Date("2026-12-31T23:59:59Z").getTime();
-
-// ============================================================================
-// 1.05. АВТОСОХРАНЕНИЕ ПРОГРЕССА ПРИ СОЗДАНИИ ШАРА
-// ============================================================================
-const DRAFT_KEY = "wfg_gift_draft_v1";
-
-function loadDraft() {
-  try {
-    const raw = localStorage.getItem(DRAFT_KEY);
-    if (!raw) return null;
-    const draft = JSON.parse(raw);
-    const age = Date.now() - (draft._savedAt || 0);
-    if (age > 24 * 60 * 60 * 1000) {
-      localStorage.removeItem(DRAFT_KEY);
-      return null;
-    }
-    return draft;
-  } catch {
-    return null;
-  }
-}
-
-function saveDraft(draft) {
-  try {
-    localStorage.setItem(DRAFT_KEY, JSON.stringify({
-      ...draft,
-      _savedAt: Date.now(),
-    }));
-  } catch (e) {
-    /* хранилище недоступно */
-  }
-}
-
-function clearDraft() {
-  try {
-    localStorage.removeItem(DRAFT_KEY);
-  } catch (e) {}
-}
+// Облик Ёлки: реалистичная процедурная ель + киношная атмосфера (v16.4 —
+// по умолчанию). Прежний «конусный» вид остаётся по ссылке ?look=classic.
+const LOOK_NEW =
+  typeof window !== "undefined" &&
+  new URLSearchParams(window.location.search).get("look") !== "classic";
+const UNLOCK_TARGET_MS = FALLBACK_UNLOCK_MS; // уточняется по /api/ring/status
 
 // ============================================================================
 // 1.1. РОЖДЕСТВЕНСКИЕ ПРЕСЕТЫ ПОГОДЫ И АТМОСФЕРЫ (v14.0)
@@ -220,6 +245,49 @@ function createSnowflakeBokehTexture() {
   return texture;
 }
 
+// Звёздная вспышка: четыре длинных луча и четыре коротких диагональных
+function createStarRaysTexture() {
+  const size = 256;
+  const c = document.createElement("canvas");
+  c.width = c.height = size;
+  const g = c.getContext("2d");
+  const h = size / 2;
+  g.translate(h, h);
+  g.globalCompositeOperation = "lighter";
+  const ray = (len, width, alpha) => {
+    const grd = g.createLinearGradient(0, 0, len, 0);
+    grd.addColorStop(0, `rgba(255,255,255,${alpha})`);
+    grd.addColorStop(1, "rgba(255,255,255,0)");
+    g.fillStyle = grd;
+    g.beginPath();
+    g.moveTo(0, -width);
+    g.lineTo(len, 0);
+    g.lineTo(0, width);
+    g.closePath();
+    g.fill();
+  };
+  for (let i = 0; i < 4; i++) {
+    g.save();
+    g.rotate((i * Math.PI) / 2);
+    ray(h, 3.2, 0.9);
+    g.restore();
+    g.save();
+    g.rotate((i * Math.PI) / 2 + Math.PI / 4);
+    ray(h * 0.55, 2.2, 0.55);
+    g.restore();
+  }
+  const core = g.createRadialGradient(0, 0, 0, 0, 0, h * 0.35);
+  core.addColorStop(0, "rgba(255,255,255,0.9)");
+  core.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = core;
+  g.beginPath();
+  g.arc(0, 0, h * 0.35, 0, Math.PI * 2);
+  g.fill();
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
 function createRadialGlowTexture() {
   const canvas = document.createElement("canvas");
   canvas.width = 64;
@@ -252,2957 +320,33 @@ function createWhiteGlowTexture() {
   return texture;
 }
 
-const DRUM_INSTRUMENTS = [
-  { index: 6, label: "✨ Треугольник", short: "Tri" },
-  { index: 5, label: "❄️ Шейкер инея", short: "Shk" },
-  { index: 4, label: "🔔 Бубенцы саней", short: "Bell" },
-  { index: 3, label: "🪵 Римшот (Щелчок)", short: "Rim" },
-  { index: 2, label: "🥁 Мягкий Малый", short: "Snr" },
-  { index: 1, label: "💓 Тёплая Бочка", short: "Kick" },
-  { index: 0, label: "— Пауза", short: "—" },
-];
-
-const DRUM_GROOVE_PRESETS = [
-  {
-    id: "sleigh_bells",
-    title: "🔔 Снежные бубенцы",
-    pattern: [1, 4, 5, 4, 2, 4, 5, 4, 1, 4, 5, 4, 2, 4, 6, 4],
-  },
-  {
-    id: "nutcracker_march",
-    title: "👑 Марш Щелкунчика",
-    pattern: [1, 0, 3, 3, 2, 0, 4, 0, 1, 1, 3, 0, 2, 3, 6, 0],
-  },
-  {
-    id: "lofi_hearth",
-    title: "🕯️ Lo-Fi Уют у камина",
-    pattern: [1, 5, 4, 5, 2, 5, 1, 4, 1, 5, 4, 5, 2, 5, 3, 6],
-  },
-  {
-    id: "crystal_waltz",
-    title: "❄️ Хрустальный вальс",
-    pattern: [1, 4, 4, 2, 4, 4, 1, 4, 4, 2, 6, 4, 1, 4, 4, 6],
-  },
-  {
-    id: "polar_pulse",
-    title: "💓 Полярный пульс",
-    pattern: [1, 5, 2, 5, 1, 1, 2, 4, 1, 5, 2, 5, 1, 3, 2, 6],
-  },
-];
-
-const NOTE_FREQUENCIES = {
-  0: 0,
-  1: 261.63,  // C4
-  2: 293.66,  // D4
-  3: 329.63,  // E4
-  4: 392.0,   // G4
-  5: 440.0,   // A4
-  6: 493.88,  // B4
-  7: 523.25,  // C5
-  8: 587.33,  // D5
-  9: 659.25,  // E5
-  10: 783.99, // G5
-  11: 880.0,  // A5
-  12: 987.77, // B5
-  13: 1046.5, // C6
-  14: 1174.66,// D6
-  15: 349.23, // F4 (Субдоминанта / Миксолидийский)
-  16: 369.99, // F#4 (Сказочный Лидийский IV#)
-  17: 415.3,  // G#4 (Зимний Гармонический минор VII#)
-  18: 698.46, // F5 (Верхняя субдоминанта)
-};
-
-const NOTE_META = [
-  { index: 14, label: "D6" },
-  { index: 13, label: "C6" },
-  { index: 12, label: "B5" },
-  { index: 11, label: "A5" },
-  { index: 10, label: "G5" },
-  { index: 18, label: "F5" },
-  { index: 9, label: "E5" },
-  { index: 8, label: "D5" },
-  { index: 7, label: "C5" },
-  { index: 6, label: "B4" },
-  { index: 5, label: "A4" },
-  { index: 17, label: "G#4" },
-  { index: 4, label: "G4" },
-  { index: 16, label: "F#4" },
-  { index: 15, label: "F4" },
-  { index: 3, label: "E4" },
-  { index: 2, label: "D4" },
-  { index: 1, label: "C4" },
-  { index: 0, label: "Пауза" },
-];
-
-const SCALE_MODES = [
-  {
-    id: "pentatonic",
-    title: "✨ Хрустальная Пентатоника",
-    badge: "Безошибочный",
-    mood: "Чистая волшебная шкатулка без резких полутонов — любые нажатые ноты звучат идеально",
-    notes: [1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 13, 14],
-  },
-  {
-    id: "c_major",
-    title: "☀️ Светлый Мажор (Ионийский)",
-    badge: "Радость и гимн",
-    mood: "Лучезарный, открытый праздничный строй новогоднего утра и солнечного инея",
-    notes: [1, 2, 3, 15, 4, 5, 6, 7, 8, 9, 18, 10, 11, 12, 13, 14],
-  },
-  {
-    id: "a_minor",
-    title: "🌙 Северный Минор (Эолийский)",
-    badge: "Зимняя лирика",
-    mood: "Глубокая арктическая сказка, полярная ночь и тёплый свет далёкого маяка",
-    notes: [3, 15, 4, 5, 6, 7, 8, 9, 18, 10, 11, 12, 13],
-  },
-  {
-    id: "dorian",
-    title: "❄️ Скандинавский Дорийский",
-    badge: "Северный эпос",
-    mood: "Старинный былинный лад северных мореплавателей со светлой VI ступенью надежды",
-    notes: [2, 3, 15, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14],
-  },
-  {
-    id: "lydian",
-    title: "🪄 Сказочный Лидийский (IV#)",
-    badge: "Магия кино",
-    mood: "Высокая IV# ступень (F#) создаёт ощущение чуда, полёта совы и звёздного волшебства",
-    notes: [1, 2, 3, 16, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
-  },
-  {
-    id: "harmonic_minor",
-    title: "👑 Зимний Гармонический (Щелкунчик)",
-    badge: "Классика Чайковского",
-    mood: "Утончённая барочная и классическая таинственность с острой вводной ступенью G#",
-    notes: [3, 15, 17, 5, 6, 7, 8, 9, 18, 11, 12, 13],
-  },
-  {
-    id: "mixolydian",
-    title: "🕯️ Полярный Миксолидийский",
-    badge: "Тёплый хоровод",
-    mood: "Уютный ярмарочный и балладный строй с мягкой низкой VII ступенью",
-    notes: [1, 2, 3, 15, 4, 5, 7, 8, 9, 18, 10, 11, 13, 14],
-  },
-  {
-    id: "phrygian",
-    title: "💎 Хрупкий Фригийский",
-    badge: "Ледяной кристалл",
-    mood: "Загадочное мерцание ледяных пещер и хрустальных граней на морозе",
-    notes: [3, 15, 4, 5, 6, 7, 9, 18, 10, 11, 12, 13],
-  },
-];
-
-// 12 секторов Квинто-Квартового Круга (по часовой стрелке — шаг в чистую квинту)
-const CIRCLE_OF_FIFTHS_SECTORS = [
-  {
-    idx: 0,
-    major: "C",
-    minor: "Am",
-    majorTitle: "До мажор (C)",
-    minorTitle: "Ля минор (Am)",
-    majorVoicing: { cello: 1, harp: [1, 3, 4, 7], flute: 9, celesta: [7, 9, 10, 13] },
-    minorVoicing: { cello: 5, harp: [5, 7, 9, 11], flute: 11, celesta: [11, 9, 7, 9] },
-  },
-  {
-    idx: 1,
-    major: "G",
-    minor: "Em",
-    majorTitle: "Соль мажор (G)",
-    minorTitle: "Ми минор (Em)",
-    majorVoicing: { cello: 4, harp: [4, 6, 8, 10], flute: 10, celesta: [10, 12, 14, 10] },
-    minorVoicing: { cello: 3, harp: [3, 4, 6, 9], flute: 9, celesta: [9, 10, 12, 9] },
-  },
-  {
-    idx: 2,
-    major: "D",
-    minor: "Bm",
-    majorTitle: "Ре мажор (D)",
-    minorTitle: "Си минор (Bm)",
-    majorVoicing: { cello: 2, harp: [2, 16, 5, 8], flute: 8, celesta: [8, 11, 14, 11] },
-    minorVoicing: { cello: 6, harp: [6, 8, 16, 12], flute: 12, celesta: [12, 8, 11, 8] },
-  },
-  {
-    idx: 3,
-    major: "A",
-    minor: "F#m",
-    majorTitle: "Ля мажор (A)",
-    minorTitle: "Фа# минор (F#m)",
-    majorVoicing: { cello: 5, harp: [5, 17, 9, 11], flute: 11, celesta: [11, 9, 13, 11] },
-    minorVoicing: { cello: 16, harp: [16, 5, 7, 11], flute: 11, celesta: [11, 7, 9, 11] },
-  },
-  {
-    idx: 4,
-    major: "E",
-    minor: "C#m",
-    majorTitle: "Ми мажор (E)",
-    minorTitle: "До# минор (C#m)",
-    majorVoicing: { cello: 3, harp: [3, 17, 6, 9], flute: 9, celesta: [9, 12, 17, 9] },
-    minorVoicing: { cello: 3, harp: [3, 4, 7, 9], flute: 9, celesta: [9, 7, 10, 9] },
-  },
-  {
-    idx: 5,
-    major: "B",
-    minor: "G#m",
-    majorTitle: "Си мажор (B)",
-    minorTitle: "Соль# минор (G#m)",
-    majorVoicing: { cello: 6, harp: [6, 16, 9, 12], flute: 12, celesta: [12, 9, 11, 12] },
-    minorVoicing: { cello: 17, harp: [17, 6, 9, 12], flute: 12, celesta: [12, 17, 9, 12] },
-  },
-  {
-    idx: 6,
-    major: "F#",
-    minor: "D#m",
-    majorTitle: "Фа# мажор (F#)",
-    minorTitle: "Ре# минор (D#m)",
-    majorVoicing: { cello: 16, harp: [16, 5, 17, 11], flute: 11, celesta: [16, 11, 13, 11] },
-    minorVoicing: { cello: 2, harp: [2, 16, 5, 8], flute: 8, celesta: [8, 16, 11, 8] },
-  },
-  {
-    idx: 7,
-    major: "Db",
-    minor: "Bbm",
-    majorTitle: "Реb мажор (Db)",
-    minorTitle: "Сиb минор (Bbm)",
-    majorVoicing: { cello: 1, harp: [1, 15, 17, 7], flute: 18, celesta: [7, 18, 10, 13] },
-    minorVoicing: { cello: 5, harp: [5, 7, 18, 11], flute: 18, celesta: [11, 18, 7, 11] },
-  },
-  {
-    idx: 8,
-    major: "Ab",
-    minor: "Fm",
-    majorTitle: "Ляb мажор (Ab)",
-    minorTitle: "Фа минор (Fm)",
-    majorVoicing: { cello: 17, harp: [17, 7, 8, 13], flute: 13, celesta: [17, 7, 13, 10] },
-    minorVoicing: { cello: 15, harp: [15, 17, 7, 18], flute: 18, celesta: [18, 7, 17, 7] },
-  },
-  {
-    idx: 9,
-    major: "Eb",
-    minor: "Cm",
-    majorTitle: "Миb мажор (Eb)",
-    minorTitle: "До минор (Cm)",
-    majorVoicing: { cello: 2, harp: [2, 4, 5, 8], flute: 10, celesta: [8, 10, 11, 14] },
-    minorVoicing: { cello: 1, harp: [1, 2, 4, 7], flute: 10, celesta: [7, 10, 8, 7] },
-  },
-  {
-    idx: 10,
-    major: "Bb",
-    minor: "Gm",
-    majorTitle: "Сиb мажор (Bb)",
-    minorTitle: "Соль минор (Gm)",
-    majorVoicing: { cello: 5, harp: [5, 2, 15, 8], flute: 8, celesta: [8, 18, 11, 14] },
-    minorVoicing: { cello: 4, harp: [4, 5, 8, 10], flute: 10, celesta: [10, 8, 18, 10] },
-  },
-  {
-    idx: 11,
-    major: "F",
-    minor: "Dm",
-    majorTitle: "Фа мажор (F)",
-    minorTitle: "Ре минор (Dm)",
-    majorVoicing: { cello: 15, harp: [15, 5, 7, 18], flute: 18, celesta: [18, 11, 13, 18] },
-    minorVoicing: { cello: 2, harp: [2, 15, 5, 8], flute: 18, celesta: [8, 18, 11, 8] },
-  },
-];
-
-// Обучающие формулы великих композиторов на Квинто-Квартовом круге
-const GUIDED_CIRCLE_PROGRESSIONS = [
-  {
-    id: "canon_light",
-    title: "🌟 Канон Света (I → V → vi → IV)",
-    formula: "Тоника (Дом) → Доминанта (Взлёт) → Параллельный минор (Душа) → Субдоминанта (Тепло)",
-    steps: [
-      { sectorIdx: 0, ring: "major", role: "I (Тоника)" },
-      { sectorIdx: 1, ring: "major", role: "V (Доминанта)" },
-      { sectorIdx: 0, ring: "minor", role: "vi (Паралл. минор)" },
-      { sectorIdx: 11, ring: "major", role: "IV (Субдоминанта)" },
-    ],
-  },
-  {
-    id: "northern_ballad",
-    title: "❄️ Северная Баллада (vi → IV → I → V)",
-    formula: "Начинается с лирического минора и раскрывается в широком мажорном припеве",
-    steps: [
-      { sectorIdx: 0, ring: "minor", role: "vi (Минорный зачин)" },
-      { sectorIdx: 11, ring: "major", role: "IV (Субдоминанта)" },
-      { sectorIdx: 0, ring: "major", role: "I (Светлая Тоника)" },
-      { sectorIdx: 1, ring: "major", role: "V (Доминанта)" },
-    ],
-  },
-  {
-    id: "classical_cadence",
-    title: "👑 Классический Каданс (I → IV → V → I)",
-    formula: "Фундамент европейской классики: шаг против часовой (S), шаг по часовой (D) и возврат домой (T)",
-    steps: [
-      { sectorIdx: 0, ring: "major", role: "I (Тоника)" },
-      { sectorIdx: 11, ring: "major", role: "IV (Квартовый шаг S)" },
-      { sectorIdx: 1, ring: "major", role: "V (Квинтовый шаг D)" },
-      { sectorIdx: 0, ring: "major", role: "I (Разрешение в Дом)" },
-    ],
-  },
-  {
-    id: "fairytale_turn",
-    title: "🪄 Сказочный Оборот (IV → V → iii → vi)",
-    formula: "Любимая прогрессия японских и зимних анимационных сказок — плавное скольжение по кругу",
-    steps: [
-      { sectorIdx: 11, ring: "major", role: "IV (Мечта)" },
-      { sectorIdx: 1, ring: "major", role: "V (Взлёт)" },
-      { sectorIdx: 1, ring: "minor", role: "iii (Тайна)" },
-      { sectorIdx: 0, ring: "minor", role: "vi (Уютное эхо)" },
-    ],
-  },
-];
-
-export function quantizeTrackToScale(track, scaleId) {
-  const scaleObj = SCALE_MODES.find((s) => s.id === scaleId) || SCALE_MODES[0];
-  const allowed = scaleObj.notes;
-  return normalizeTrackTo16Steps(track).map((noteIdx) => {
-    if (!noteIdx || noteIdx <= 0) return 0;
-    if (allowed.includes(noteIdx)) return noteIdx;
-    const targetFreq = NOTE_FREQUENCIES[noteIdx] || 440;
-    let bestNote = allowed[0];
-    let minDiff = Infinity;
-    for (const candidate of allowed) {
-      const diff = Math.abs((NOTE_FREQUENCIES[candidate] || 440) - targetFreq);
-      if (diff < minDiff) {
-        minDiff = diff;
-        bestNote = candidate;
-      }
-    }
-    return bestNote;
-  });
-}
-
-function build16StepTracksFrom4Bars(barSlots, currentDrums = null) {
-  const celesta = Array(16).fill(0);
-  const harp = Array(16).fill(0);
-  const cello = Array(16).fill(0);
-  const flute = Array(16).fill(0);
-  const drums =
-    currentDrums && currentDrums.some((d) => d > 0)
-      ? normalizeTrackTo16Steps(currentDrums)
-      : [...DRUM_GROOVE_PRESETS[0].pattern];
-
-  barSlots.forEach((slot, barIdx) => {
-    const sector =
-      CIRCLE_OF_FIFTHS_SECTORS[slot.sectorIdx % 12] ||
-      CIRCLE_OF_FIFTHS_SECTORS[0];
-    const voicing =
-      slot.ring === "minor" ? sector.minorVoicing : sector.majorVoicing;
-    const offset = barIdx * 4;
-
-    cello[offset] = voicing.cello;
-    cello[offset + 2] = barIdx === 3 ? voicing.cello : 0;
-
-    for (let i = 0; i < 4; i++) {
-      harp[offset + i] = voicing.harp[i % voicing.harp.length];
-      celesta[offset + i] =
-        i === 3 && barIdx === 3
-          ? voicing.celesta[0]
-          : voicing.celesta[i % voicing.celesta.length];
-    }
-
-    flute[offset + 1] = voicing.flute;
-    flute[offset + 3] = barIdx % 2 === 0 ? voicing.flute : 0;
-  });
-
-  return { celesta, harp, cello, flute, drums };
-}
-
-const ORCHESTRA_INSTRUMENTS = [
-  {
-    id: "celesta",
-    title: "🔔 Челеста",
-    subtitle: "Колокольчики",
-    colorClass: "bg-amber-400 border-amber-200 text-slate-950",
-  },
-  {
-    id: "harp",
-    title: "🪕 Арфа",
-    subtitle: "Щипковый перебор",
-    colorClass: "bg-sky-400 border-sky-200 text-slate-950",
-  },
-  {
-    id: "cello",
-    title: "🎻 Виолончель",
-    subtitle: "Бархатный смычок",
-    colorClass: "bg-rose-500 border-rose-200 text-white",
-  },
-  {
-    id: "flute",
-    title: "🪈 Флейта",
-    subtitle: "Деревянное соло",
-    colorClass: "bg-emerald-400 border-emerald-200 text-slate-950",
-  },
-  {
-    id: "drums",
-    title: "🥁 Барабаны",
-    subtitle: "Ритм и бубенцы",
-    colorClass: "bg-purple-400 border-purple-200 text-slate-950",
-  },
-];
-
-function normalizeTrackTo16Steps(track = []) {
-  if (!Array.isArray(track) || track.length === 0) {
-    return Array(16).fill(0);
-  }
-  if (track.length >= 16) {
-    return track.slice(0, 16);
-  }
-  if (track.length === 8) {
-    return [...track, ...track];
-  }
-  const padded = [...track];
-  while (padded.length < 16) {
-    padded.push(track[padded.length % track.length] || 0);
-  }
-  return padded;
-}
-
-const VOXEL_PALETTE = [
-  { id: "gold", name: "Золото", hex: "#fbbf24", emissive: true },
-  { id: "ruby", name: "Рубин", hex: "#e11d48", emissive: false },
-  { id: "pine", name: "Хвоя", hex: "#059669", emissive: false },
-  { id: "snow", name: "Снег", hex: "#f8fafc", emissive: false },
-  { id: "ice", name: "Сияющий лёд", hex: "#38bdf8", emissive: true },
-  { id: "wood", name: "Кедр", hex: "#92400e", emissive: false },
-  { id: "amber", name: "Янтарь", hex: "#f97316", emissive: true },
-  { id: "amethyst", name: "Аметист", hex: "#a855f7", emissive: true },
-  { id: "obsidian", name: "Обсидиан", hex: "#1e293b", emissive: false },
-];
-
-function buildVoxelPreset(presetId) {
-  const blocks = [];
-  const add = (x, y, z, color) => blocks.push({ x, y, z, color });
-
-  if (presetId === "pine_tree") {
-    for (let y = 0; y < 2; y++) {
-      add(3, y, 3, "#92400e");
-      add(4, y, 3, "#92400e");
-      add(3, y, 4, "#92400e");
-      add(4, y, 4, "#92400e");
-    }
-    for (let x = 1; x <= 6; x++)
-      for (let z = 1; z <= 6; z++) add(x, 2, z, "#059669");
-    for (let x = 2; x <= 5; x++)
-      for (let z = 2; z <= 5; z++) {
-        add(x, 3, z, "#059669");
-        add(x, 4, z, "#10b981");
-      }
-    for (let x = 3; x <= 4; x++)
-      for (let z = 3; z <= 4; z++) {
-        add(x, 5, z, "#10b981");
-        add(x, 6, z, "#f8fafc");
-      }
-    add(3, 7, 3, "#fbbf24");
-    add(4, 7, 4, "#fbbf24");
-    add(1, 2, 1, "#e11d48");
-    add(6, 2, 6, "#fbbf24");
-    add(2, 4, 5, "#38bdf8");
-  } else if (presetId === "snowman") {
-    for (let x = 2; x <= 5; x++)
-      for (let z = 2; z <= 5; z++) {
-        add(x, 0, z, "#f8fafc");
-        add(x, 1, z, "#f8fafc");
-        add(x, 2, z, "#f8fafc");
-      }
-    for (let x = 2; x <= 5; x++)
-      for (let z = 2; z <= 5; z++) add(x, 3, z, "#e11d48");
-    for (let x = 3; x <= 4; x++)
-      for (let z = 3; z <= 4; z++) {
-        add(x, 4, z, "#f8fafc");
-        add(x, 5, z, "#f8fafc");
-      }
-    add(3, 4, 5, "#f97316");
-    add(3, 5, 5, "#1e293b");
-    add(4, 5, 5, "#1e293b");
-    for (let x = 2; x <= 5; x++)
-      for (let z = 2; z <= 5; z++) add(x, 6, z, "#1e293b");
-    add(3, 7, 3, "#fbbf24");
-    add(4, 7, 4, "#fbbf24");
-  } else if (presetId === "train") {
-    for (let z = 1; z <= 6; z++) {
-      add(2, 0, z, "#1e293b");
-      add(5, 0, z, "#1e293b");
-      for (let x = 2; x <= 5; x++) add(x, 1, z, "#e11d48");
-    }
-    for (let x = 2; x <= 5; x++)
-      for (let y = 2; y <= 4; y++) {
-        add(x, y, 1, "#fbbf24");
-        add(x, y, 2, "#fbbf24");
-      }
-    for (let x = 3; x <= 4; x++)
-      for (let z = 3; z <= 6; z++) {
-        add(x, 2, z, "#1e293b");
-        add(x, 3, z, "#1e293b");
-      }
-    add(3, 4, 5, "#fbbf24");
-    add(3, 5, 5, "#f8fafc");
-    add(3, 6, 4, "#f8fafc");
-    add(4, 7, 3, "#38bdf8");
-  } else if (presetId === "star_heart") {
-    const coords = [
-      [3, 1, 3], [4, 1, 3],
-      [2, 2, 3], [3, 2, 3], [4, 2, 3], [5, 2, 3],
-      [1, 3, 3], [2, 3, 3], [3, 3, 3], [4, 3, 3], [5, 3, 3], [6, 3, 3],
-      [1, 4, 3], [2, 4, 3], [3, 4, 3], [4, 4, 3], [5, 4, 3], [6, 4, 3],
-      [2, 5, 3], [3, 5, 3], [4, 5, 3], [5, 5, 3],
-      [2, 6, 3], [5, 6, 3],
-    ];
-    coords.forEach(([x, y, z]) => {
-      add(x, y, z, "#e11d48");
-      add(x, y, z + 1, "#fbbf24");
-    });
-    add(3, 3, 2, "#38bdf8");
-    add(4, 4, 5, "#38bdf8");
-  } else {
-    for (let x = 1; x <= 6; x++)
-      for (let z = 1; z <= 6; z++) add(x, 0, z, "#f8fafc");
-    for (let y = 1; y <= 3; y++) {
-      for (let x = 2; x <= 5; x++)
-        for (let z = 2; z <= 5; z++) {
-          const isWindow =
-            y === 2 && (x === 2 || x === 5 || z === 2 || z === 5);
-          add(x, y, z, isWindow ? "#fbbf24" : "#92400e");
-        }
-    }
-    for (let x = 1; x <= 6; x++)
-      for (let z = 1; z <= 6; z++) add(x, 4, z, "#e11d48");
-    for (let x = 2; x <= 5; x++)
-      for (let z = 2; z <= 5; z++) add(x, 5, z, "#f8fafc");
-    for (let x = 3; x <= 4; x++)
-      for (let z = 3; z <= 4; z++) add(x, 6, z, "#f8fafc");
-    add(5, 5, 5, "#92400e");
-    add(5, 6, 5, "#92400e");
-    add(5, 7, 5, "#38bdf8");
-  }
-  return blocks;
-}
-
-const VOXEL_BLUEPRINTS = [
-  { id: "cottage", title: "🏡 Лесной терем", blocks: buildVoxelPreset("cottage") },
-  { id: "pine_tree", title: "🎄 Ёлка с игрушками", blocks: buildVoxelPreset("pine_tree") },
-  { id: "snowman", title: "⛄ Снеговик в шляпе", blocks: buildVoxelPreset("snowman") },
-  { id: "train", title: "🚂 Полярный экспресс", blocks: buildVoxelPreset("train") },
-  { id: "star_heart", title: "💖 Рубиновое сердце", blocks: buildVoxelPreset("star_heart") },
-];
-
-// ============================================================================
-// 1.2. DEEP 18+ CENSORSHIP ENGINE (3D VOXEL TOPOLOGY + TEXT NSFW GUARD)
-// ============================================================================
-// Правила и алгоритмы модерации вынесены в src/lib (общие с бэкендом,
-// см. app/services/moderation.py). Реэкспорт — для тестов и обратной совместимости.
-export { inspectVoxelGeometrySafety, inspectContentSafety, normalizeForModeration };
-
-const BOX_SHAPES = [
-  { id: "cube", title: "Классическая сфера", badge: "🔮" },
-  { id: "cylinder", title: "Высокий купол", badge: "🏛️" },
-  { id: "hex_prism", title: "Гранёный хрусталь", badge: "💎" },
-  { id: "pyramid_box", title: "Звёздный фонарь", badge: "✨" },
-];
-
-const WAX_SEALS = [
-  { id: "owl", title: "Полярная сова", symbol: "🦉" },
-  { id: "snowflake", title: "Снежинка", symbol: "❄️" },
-  { id: "crown", title: "Корона", symbol: "👑" },
-  { id: "star", title: "Путеводная звезда", symbol: "✦" },
-  { id: "compass", title: "Роза ветров", symbol: "🧭" },
-];
-
-const WAX_SEAL_MAP = Object.fromEntries(WAX_SEALS.map((w) => [w.id, w]));
-
-const BASE_MATERIALS = [
-  { id: "mahogany", title: "Красное дерево", color: "#5c2409" },
-  { id: "brass", title: "Старинная латунь", color: "#b45309" },
-  { id: "obsidian", title: "Звёздный обсидиан", color: "#1e293b" },
-  { id: "birch", title: "Карельская берёза", color: "#d6d3d1" },
-];
-
-const BASE_MAT_COLOR_MAP = Object.fromEntries(
-  BASE_MATERIALS.map((m) => [m.id, m.color])
-);
-
-const WISH_INSPIRATION_PROMPTS = [
-  {
-    label: "🤲 Тепло человеческих рук",
-    text: "В мире, где так много машин и алгоритмов, я собрал этот снежный шар для тебя вручную — кубик за кубиком, нота за нотой. Пусть в новом году вокруг тебя всегда будет живое человеческое участие и настоящее тепло!",
-  },
-  {
-    label: "🧭 Напутствие Навигатора",
-    text: "Приветствую тебя, добрый друг! Посылаю тебе этот хрустальный шар с авторской миниатюрой как путеводный маяк сквозь зимние метели.",
-  },
-];
-
-export function computeAntiSybilScoreDetails({
-  wishText = "",
-  wishCharCount = 0,
-  uniqueWordCount = 0,
-  celestaTrack = [],
-  harpTrack = [],
-  celloTrack = [],
-  fluteTrack = [],
-  drumTrack = [],
-  voxelsCount = 24,
-  engravingText = "",
-  candlesCount = 0,
-}) {
-  const effectiveLen = wishText ? wishText.trim().length : wishCharCount;
-  const effectiveWords = wishText
-    ? new Set(wishText.trim().toLowerCase().split(/\s+/).filter(Boolean)).size
-    : uniqueWordCount || Math.max(8, Math.floor(effectiveLen / 7));
-
-  const wishScore = Math.min(effectiveLen / 12.0 + effectiveWords * 0.8, 45.0);
-  const allTracks = [
-    ...celestaTrack,
-    ...harpTrack,
-    ...celloTrack,
-    ...fluteTrack,
-    ...drumTrack,
-  ];
-  const activeNotes = allTracks.filter((n) => n > 0).length;
-  const uniquePitches = new Set(allTracks.filter((n) => n > 0)).size;
-  const melodyScore = Math.min(activeNotes * 0.8 + uniquePitches * 1.8, 30.0);
-
-  const craftScore = Math.min(
-    (engravingText || "").trim().length * 0.2 + Math.min(voxelsCount * 0.15, 6.0),
-    10.0
-  );
-  const candlesBonus = Math.min(Math.log2(candlesCount + 1) * 5.0, 15.0);
-
-  const total = Number(
-    (wishScore + melodyScore + craftScore + candlesBonus).toFixed(1)
-  );
-
-  let echelon = {
-    id: "crystal",
-    title: "Хрустальный Эшелон",
-    label: "❄️ Хрустальный Эшелон (<45)",
-    colorClass: "bg-sky-950/80 text-sky-300 border-sky-400/40",
-  };
-  if (total >= 75) {
-    echelon = {
-      id: "gold",
-      title: "Золотой Мастер",
-      label: "🏆 Золотой Эшелон (75–100)",
-      colorClass: "bg-amber-500/20 text-amber-300 border-amber-400/50",
-    };
-  } else if (total >= 45) {
-    echelon = {
-      id: "silver",
-      title: "Серебряный Резонанс",
-      label: "🥈 Серебряный Эшелон (45–74)",
-      colorClass: "bg-emerald-950/80 text-emerald-300 border-emerald-400/40",
-    };
-  }
-
-  return {
-    wishScore: Number(wishScore.toFixed(1)),
-    melodyScore: Number(melodyScore.toFixed(1)),
-    craftScore: Number(craftScore.toFixed(1)),
-    candlesBonus: Number(candlesBonus.toFixed(1)),
-    total,
-    echelon,
-  };
-}
-
 // ============================================================================
 // 1.5. NFT RELIC GENOME HASH & STANDALONE 3D HTML CAPSULE GENERATOR
 // (канонический sha256-хэш общим модулем: src/lib/genome.js — паритет с бэкендом)
 // ============================================================================
 
-function buildNftRelicMetadata(gift, recipientCity = null) {
-  const genomeHash = gift?.genome_hash || computeDeterministicGenomeHash(gift);
-  const seq = gift?.coordinates?.sequence_number ?? 0;
-  const tier = gift?.coordinates?.tier_index ?? 0;
-  const voxels = gift?.snowglobe?.voxels || [];
-  const uniqueColors = new Set(voxels.map((v) => v.color)).size;
-
-  const scoreDetails = computeAntiSybilScoreDetails({
-    wishCharCount: gift?.wish_char_count || 180,
-    celestaTrack: gift?.melody?.celesta_track || [],
-    harpTrack: gift?.melody?.harp_track || [],
-    celloTrack: gift?.melody?.cello_track || [],
-    fluteTrack: gift?.melody?.flute_track || [],
-    voxelsCount: voxels.length,
-    engravingText: gift?.snowglobe?.engraving_text || "",
-    candlesCount: gift?.candles_count || 0,
-  });
-
-  const activeInstruments = [];
-  if ((gift?.melody?.celesta_track || []).some((n) => n > 0))
-    activeInstruments.push("Челеста");
-  if ((gift?.melody?.harp_track || []).some((n) => n > 0))
-    activeInstruments.push("Концертная Арфа");
-  if ((gift?.melody?.cello_track || []).some((n) => n > 0))
-    activeInstruments.push("Виолончель");
-  if ((gift?.melody?.flute_track || []).some((n) => n > 0))
-    activeInstruments.push("Северная Флейта");
-  if ((gift?.melody?.drum_track || []).some((n) => n > 0))
-    activeInstruments.push("Барабаны и бубенцы");
-
-  const baseMatObj =
-    BASE_MATERIALS.find((b) => b.id === gift?.snowglobe?.base_material) ||
-    BASE_MATERIALS[0];
-  const sealObj =
-    WAX_SEAL_MAP[gift?.packaging?.wax_seal_stamp] || WAX_SEALS[0];
-
-  const tokenId = `WFG2026-${String(seq).padStart(4, "0")}-${genomeHash
-    .slice(2, 8)
-    .toUpperCase()}`;
-
-  return {
-    standard: "ERC-721 / TON TEP-62 Soulbound Relic (World Fir Gifts 1/1)",
-    token_id: tokenId,
-    genome_sha256: genomeHash,
-    name: `Хрустальный Шар #${seq} • ${gift?.card_preview?.teaser_tag || "Дар Севера"}`,
-    description: `Ручная работа человека на Всемирной ёлке подарков (World Fir Gifts 2026). Гравировка на подиуме: «${
-      gift?.snowglobe?.engraving_text || "Свет 2026"
-    }». Автор: ${gift?.card_preview?.author_display_name || "Хранитель"} (г. ${
-      gift?.card_preview?.city || "Мирный"
-    })${recipientCity ? ` ⇄ Получатель в г. ${recipientCity}` : ""}.`,
-    external_url: "https://world-fir-gifts.amvera.io",
-    soulbound: true,
-    human_crafted: true,
-    edition: "1 of 1 (Hand-Crafted Voxel & 5-Track Audio Artifact)",
-    attributes: [
-      { trait_type: "Эшелон Света", value: scoreDetails.echelon.title },
-      { trait_type: "Индекс Тепла (LightScore)", value: scoreDetails.total },
-      { trait_type: "Ярус Спирали Фибоначчи", value: tier },
-      { trait_type: "Слот на Мировой Ёлке", value: `#${seq}` },
-      { trait_type: "Уложено 3D-вокселей", value: voxels.length },
-      { trait_type: "Палитра минералов", value: `${uniqueColors} оттенков` },
-      { trait_type: "Материал подиума", value: baseMatObj.title },
-      {
-        trait_type: "Оркестр шкатулки",
-        value: activeInstruments.join(", ") || "Челеста",
-      },
-      {
-        trait_type: "Темп симфонии",
-        value: `${gift?.melody?.tempo_bpm || 104} BPM`,
-      },
-      { trait_type: "Сургучная печать", value: sealObj.title },
-      { trait_type: "Свечей Ожидания", value: gift?.candles_count || 0 },
-    ],
-    onchain_genome: {
-      voxels,
-      base_material: gift?.snowglobe?.base_material || "mahogany",
-      base_color_hex: baseMatObj.color,
-      glitter_color: gift?.snowglobe?.glitter_color || "#fde047",
-      engraving_text: gift?.snowglobe?.engraving_text || "Свет 2026",
-      melody: gift?.melody,
-    },
-  };
+// /g/<id> или /?gift=<id> — ссылка на конкретный шар
+function deepLinkGiftId() {
+  if (typeof window === "undefined") return null;
+  const m = window.location.pathname.match(/^\/g\/([0-9a-fA-F-]{8,40})\/?$/);
+  return m ? m[1] : new URLSearchParams(window.location.search).get("gift");
 }
 
-// Пользовательские строки (бирка, имя, город) попадают в скачиваемый HTML —
-// экранируем, чтобы «<script>» в бирке не исполнился у получателя файла.
-function escapeHtml(value) {
-  return String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
+// /memory/<id> — ссылка на память на «Ярусе памяти»
+function deepLinkMemoryId() {
+  if (typeof window === "undefined") return null;
+  const m = window.location.pathname.match(/^\/memory\/([0-9a-fA-F-]{8,40})\/?$/);
+  return m ? m[1] : null;
 }
 
-function generateStandalone3DCapsuleHtml(nftMeta) {
-  // JSON внутри <script>: экранируем «<» и разделители строк, чтобы нельзя было закрыть тег.
-  const genomeJson = JSON.stringify(nftMeta)
-    .replace(/</g, "\\u003c")
-    .replace(/\u2028/g, "\\u2028")
-    .replace(/\u2029/g, "\\u2029");
-  return `<!doctype html>
-<html lang="ru">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>${escapeHtml(nftMeta.name)} — Вечная 3D-Капсула Ручной Работы (${escapeHtml(nftMeta.token_id)})</title>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-  <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      background: radial-gradient(circle at 50% 25%, #0f172a 0%, #030712 100%);
-      color: #f8fafc;
-      font-family: system-ui, -apple-system, sans-serif;
-      min-height: 100vh;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      padding: 20px;
-    }
-    .card {
-      max-width: 560px;
-      width: 100%;
-      background: rgba(9, 18, 36, 0.92);
-      border: 1px solid rgba(251, 191, 36, 0.45);
-      border-radius: 24px;
-      padding: 24px;
-      box-shadow: 0 0 60px rgba(245, 158, 11, 0.18);
-      text-align: center;
-    }
-    .badge {
-      display: inline-block;
-      font-size: 11px;
-      letter-spacing: 0.14em;
-      text-transform: uppercase;
-      color: #fbbf24;
-      background: rgba(251, 191, 36, 0.12);
-      border: 1px solid rgba(251, 191, 36, 0.35);
-      padding: 4px 12px;
-      border-radius: 999px;
-      margin-bottom: 10px;
-    }
-    h1 { font-size: 22px; color: #fef3c7; margin-bottom: 6px; }
-    .desc { font-size: 13px; color: #94a3b8; line-height: 1.5; margin-bottom: 16px; }
-    #canvas-wrap {
-      width: 300px;
-      height: 300px;
-      margin: 0 auto 14px;
-      border-radius: 20px;
-      border: 1px solid rgba(251, 191, 36, 0.3);
-      background: radial-gradient(circle, #0b1528 0%, #040812 100%);
-      cursor: grab;
-      overflow: hidden;
-    }
-    .hash {
-      font-family: monospace;
-      font-size: 11px;
-      color: #38bdf8;
-      background: #020617;
-      padding: 8px 10px;
-      border-radius: 10px;
-      word-break: break-all;
-      margin-bottom: 14px;
-      border: 1px solid #1e293b;
-    }
-    .btn {
-      background: linear-gradient(90deg, #fbbf24, #f59e0b);
-      color: #020617;
-      border: none;
-      font-weight: 700;
-      padding: 12px 20px;
-      border-radius: 14px;
-      cursor: pointer;
-      font-size: 13px;
-      width: 100%;
-    }
-    .grid {
-      display: grid;
-      grid-template-columns: repeat(2, 1fr);
-      gap: 8px;
-      margin-top: 16px;
-      text-align: left;
-    }
-    .trait {
-      background: rgba(15, 23, 42, 0.75);
-      border: 1px solid rgba(148, 163, 184, 0.2);
-      border-radius: 10px;
-      padding: 8px 10px;
-    }
-    .trait-k { font-size: 10px; color: #94a3b8; text-transform: uppercase; }
-    .trait-v { font-size: 12px; color: #fef08a; font-weight: 700; margin-top: 2px; }
-  </style>
-</head>
-<body>
-  <div class="card">
-    <div class="badge">🤲 Ручная Работа Человека • ${escapeHtml(nftMeta.token_id)}</div>
-    <h1>${escapeHtml(nftMeta.name)}</h1>
-    <p class="desc">${escapeHtml(nftMeta.description)}</p>
-    <div id="canvas-wrap" title="Крутите 3D-шар мышью"></div>
-    <div class="hash">GENOME SHA-256: ${escapeHtml(nftMeta.genome_sha256)}</div>
-    <button class="btn" id="play-btn">🎻 Прослушать 4-голосную симфонию шкатулки</button>
-    <div class="grid" id="traits"></div>
-  </div>
-  <script>
-    const META = ${genomeJson};
-    const traitsEl = document.getElementById("traits");
-    META.attributes.slice(0, 8).forEach(a => {
-      const d = document.createElement("div");
-      d.className = "trait";
-      const k = document.createElement("div");
-      k.className = "trait-k";
-      k.textContent = String(a.trait_type);
-      const v = document.createElement("div");
-      v.className = "trait-v";
-      v.textContent = String(a.value);
-      d.append(k, v);
-      traitsEl.appendChild(d);
-    });
-
-    const wrap = document.getElementById("canvas-wrap");
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 100);
-    camera.position.set(0, 1.8, 12.2);
-    camera.lookAt(0, -0.3, 0);
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    renderer.setSize(300, 300);
-    wrap.appendChild(renderer.domElement);
-
-    scene.add(new THREE.AmbientLight("#ffffff", 1.5));
-    const dl = new THREE.DirectionalLight("#fef08a", 2.2);
-    dl.position.set(8, 14, 10);
-    scene.add(dl);
-
-    const root = new THREE.Group();
-    scene.add(root);
-
-    const baseMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(3.4, 3.85, 1.4, 32),
-      new THREE.MeshStandardMaterial({ color: META.onchain_genome.base_color_hex || "#451a03", roughness: 0.4, metalness: 0.35 })
-    );
-    baseMesh.position.y = -3.1;
-    root.add(baseMesh);
-
-    const vSize = 0.52;
-    const bGeo = new THREE.BoxGeometry(vSize * 0.96, vSize * 0.96, vSize * 0.96);
-    (META.onchain_genome.voxels || []).forEach(v => {
-      const m = new THREE.Mesh(bGeo, new THREE.MeshStandardMaterial({ color: v.color, roughness: 0.3 }));
-      m.position.set((v.x - 3.5) * vSize, -2.05 + v.y * vSize, (v.z - 3.5) * vSize);
-      root.add(m);
-    });
-
-    const dome = new THREE.Mesh(
-      new THREE.SphereGeometry(3.65, 32, 24),
-      new THREE.MeshPhongMaterial({ color: "#e0f2fe", transparent: true, opacity: 0.22, shininess: 120 })
-    );
-    dome.position.y = 0.45;
-    root.add(dome);
-
-    let drag = false, px = 0, py = 0, ry = 0.5, rx = 0.12;
-    wrap.onmousedown = e => { drag = true; px = e.clientX; py = e.clientY; };
-    window.onmousemove = e => {
-      if (!drag) return;
-      ry += (e.clientX - px) * 0.015;
-      rx = Math.max(-0.45, Math.min(0.6, rx + (e.clientY - py) * 0.01));
-      px = e.clientX; py = e.clientY;
-    };
-    window.onmouseup = () => drag = false;
-
-    function loop() {
-      requestAnimationFrame(loop);
-      if (!drag) ry += 0.008;
-      root.rotation.y = ry;
-      root.rotation.x = rx;
-      renderer.render(scene, camera);
-    }
-    loop();
-
-    const FREQS = {0:0,1:261.63,2:293.66,3:329.63,4:392,5:440,6:493.88,7:523.25,8:587.33,9:659.25,10:783.99,11:880,12:987.77,13:1046.5,14:1174.66,15:349.23,16:369.99,17:415.3,18:698.46};
-    document.getElementById("play-btn").onclick = () => {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      const ctx = new AudioCtx();
-      const mel = META.onchain_genome.melody || {};
-      const cTrack = mel.celesta_track || [];
-      const stepsCount = cTrack.length || 8;
-      const stepSec = 60 / (mel.tempo_bpm || 104) / 2;
-      const now = ctx.currentTime + 0.05;
-      for (let s = 0; s < stepsCount; s++) {
-        const t = now + s * stepSec;
-        [["celesta_track", "sine", 1], ["harp_track", "triangle", 0.5], ["cello_track", "sawtooth", 0.5], ["flute_track", "sine", 1.5]].forEach(([k, type, mult]) => {
-          const n = (mel[k] || [])[s] || 0;
-          if (n > 0 && FREQS[n]) {
-            const osc = ctx.createOscillator();
-            const g = ctx.createGain();
-            osc.type = type;
-            osc.frequency.setValueAtTime(FREQS[n] * mult, t);
-            g.gain.setValueAtTime(0.001, t);
-            g.gain.linearRampToValueAtTime(0.14, t + 0.03);
-            g.gain.exponentialRampToValueAtTime(0.001, t + stepSec * 1.4);
-            osc.connect(g); g.connect(ctx.destination);
-            osc.start(t); osc.stop(t + stepSec * 1.5);
-          }
-        });
-      }
-    };
-  </script>
-</body>
-</html>`;
+// ?kin=<токен> — приглашение второго близкого подтвердить родство
+function deepLinkMemoryKin() {
+  if (typeof window === "undefined") return "";
+  return new URLSearchParams(window.location.search).get("kin") || "";
 }
 
-function triggerBrowserFileDownload(filename, contentStr, mimeType) {
-  const blob = new Blob([contentStr], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
-}
+const INVITE_TEXT = "Я повесил шар на Всемирную ёлку — зажги свечу 🕯";
 
-function harmonizeOrchestraFromWish(wishText, scaleId = "pentatonic") {
-  const clean = (wishText || "Свет сквозь снега").trim();
-  const scaleObj =
-    SCALE_MODES.find((s) => s.id === scaleId) || SCALE_MODES[0];
-  const highScale = scaleObj.notes.filter((n) => n >= 7);
-  const lowScale = scaleObj.notes.filter((n) => n <= 8);
-  const effHigh = highScale.length > 0 ? highScale : [7, 8, 9, 10, 11, 13];
-  const effLow = lowScale.length > 0 ? lowScale : [1, 2, 3, 4, 5, 7];
-
-  const celesta = [];
-  const harp = [];
-  const cello = [];
-  const flute = [];
-  let sumCode = 0;
-
-  for (let step = 0; step < 16; step++) {
-    const charA = clean.charCodeAt((step * 5) % clean.length) || 70;
-    const charB = clean.charCodeAt((step * 11 + 3) % clean.length) || 40;
-    sumCode += charA + charB;
-
-    celesta.push(
-      step % 4 === 3 && step > 10
-        ? 0
-        : effHigh[(charA + step) % effHigh.length]
-    );
-    harp.push(
-      step % 2 === 0
-        ? effLow[(charB + step) % effLow.length]
-        : effLow[charA % effLow.length]
-    );
-    cello.push(step % 4 === 0 ? effLow[charA % Math.min(4, effLow.length)] : 0);
-    flute.push(
-      step % 2 === 1 ? effHigh[(charB + step + 2) % effHigh.length] : 0
-    );
-  }
-  const groove =
-    DRUM_GROOVE_PRESETS[sumCode % DRUM_GROOVE_PRESETS.length].pattern;
-  return {
-    tempo: 96 + (sumCode % 36),
-    celesta,
-    harp,
-    cello,
-    flute,
-    drums: [...groove],
-  };
-}
-
-function generateTrackPatternByRole(roleInstrument, scaleId = "pentatonic") {
-  if (roleInstrument === "drums") {
-    const randomGroove =
-      DRUM_GROOVE_PRESETS[
-        Math.floor(Math.random() * DRUM_GROOVE_PRESETS.length)
-      ];
-    return [...randomGroove.pattern];
-  }
-  const scaleObj =
-    SCALE_MODES.find((s) => s.id === scaleId) || SCALE_MODES[0];
-  const notes = scaleObj.notes;
-  const high = notes.filter((n) => n >= 7);
-  const low = notes.filter((n) => n <= 7);
-  const result = [];
-
-  for (let s = 0; s < 16; s++) {
-    if (roleInstrument === "celesta") {
-      result.push(
-        s % 8 === 7 ? 0 : high[(s * 2 + (s % 3)) % high.length] || 10
-      );
-    } else if (roleInstrument === "harp") {
-      const arpIdx = [0, 1, 2, 3, 2, 1, 0, 2][s % 8];
-      result.push(low[arpIdx % low.length] || 4);
-    } else if (roleInstrument === "cello") {
-      result.push(s % 4 === 0 ? low[(s / 4) % low.length] || 1 : 0);
-    } else {
-      result.push(
-        s % 2 === 1 ? high[(s + 3) % high.length] || 9 : 0
-      );
-    }
-  }
-  return result;
-}
-
-function getConeEnvelopeRadius(yHeight) {
-  const clampedY = Math.max(0, yHeight);
-  return 1.85 + clampedY * 0.24 + 0.35 * Math.sqrt(clampedY);
-}
-
-export function computeFibonacciSpiralSlot(sequenceNumber) {
-  const tierIndex = Math.floor(sequenceNumber / GIFTS_PER_TIER);
-  const branchAngleRad = (sequenceNumber * GOLDEN_ANGLE_RAD) % (2.0 * Math.PI);
-  const yHeight = Number((sequenceNumber * VERTICAL_STEP_PER_GIFT).toFixed(4));
-  // Кромка листвы яруса и подвес подарочных шаров СНАРУЖИ — за кончиками лап
-  const foliageEdge = getConeEnvelopeRadius(yHeight + 1.2) * 0.88;
-  const tierWave = 0.24 * Math.sin(sequenceNumber * 0.7);
-  const radiusOffset = Number((foliageEdge + 3.3 + tierWave).toFixed(4));
-
-  return {
-    sequence_number: sequenceNumber,
-    tier_index: tierIndex,
-    branch_angle_rad: Number(branchAngleRad.toFixed(6)),
-    radius_offset: radiusOffset,
-    y_height: yHeight,
-  };
-}
-
-const MELODY_PRESETS = [
-  {
-    name: "✨ Северное Сияние",
-    genre: "Ambient Symphonic",
-    tempo: 104,
-    celesta: [7, 9, 10, 13, 12, 10, 9, 7, 8, 10, 11, 14, 13, 10, 9, 7],
-    harp: [1, 4, 5, 7, 5, 4, 3, 1, 2, 4, 5, 8, 7, 5, 4, 1],
-    cello: [1, 0, 0, 0, 4, 0, 0, 0, 2, 0, 0, 0, 5, 0, 1, 0],
-    flute: [0, 10, 0, 13, 0, 12, 0, 9, 0, 11, 0, 14, 0, 13, 10, 0],
-    drums: [1, 4, 5, 4, 2, 4, 5, 4, 1, 4, 5, 4, 2, 4, 6, 4],
-  },
-  {
-    name: "🩰 Танец Феи Драже",
-    genre: "Классика Чайковского",
-    tempo: 118,
-    celesta: [13, 12, 13, 11, 10, 9, 8, 7, 10, 9, 10, 8, 7, 6, 7, 0],
-    harp: [1, 0, 4, 0, 5, 0, 4, 0, 3, 0, 5, 0, 4, 0, 1, 0],
-    cello: [1, 0, 0, 0, 5, 0, 0, 0, 3, 0, 0, 0, 4, 0, 1, 0],
-    flute: [0, 0, 13, 0, 0, 0, 10, 0, 0, 0, 11, 0, 9, 0, 7, 0],
-    drums: [1, 0, 3, 3, 2, 0, 4, 0, 1, 1, 3, 0, 2, 3, 6, 0],
-  },
-  {
-    name: "🚂 Полярный Экспресс",
-    genre: "Кинематографический драйв",
-    tempo: 126,
-    celesta: [7, 7, 10, 7, 11, 10, 9, 7, 8, 8, 11, 8, 13, 11, 10, 7],
-    harp: [1, 4, 1, 4, 5, 7, 5, 4, 2, 5, 2, 5, 4, 7, 4, 1],
-    cello: [1, 0, 4, 0, 5, 0, 4, 0, 2, 0, 5, 0, 4, 0, 1, 0],
-    flute: [0, 9, 10, 0, 13, 0, 10, 0, 0, 11, 13, 0, 14, 0, 13, 0],
-    drums: [1, 5, 2, 5, 1, 1, 2, 4, 1, 5, 2, 5, 1, 3, 2, 6],
-  },
-  {
-    name: "🦉 Зимняя Колыбельная",
-    genre: "Уютный Lo-Fi Вальс",
-    tempo: 84,
-    celesta: [5, 7, 8, 10, 8, 7, 5, 3, 7, 8, 10, 11, 10, 8, 7, 5],
-    harp: [1, 3, 5, 0, 4, 5, 7, 0, 3, 5, 7, 0, 2, 4, 1, 0],
-    cello: [1, 0, 0, 0, 4, 0, 0, 0, 3, 0, 0, 0, 2, 0, 1, 0],
-    flute: [0, 8, 0, 10, 0, 9, 0, 7, 0, 10, 0, 11, 0, 9, 7, 0],
-    drums: [1, 5, 4, 5, 2, 5, 1, 4, 1, 5, 4, 5, 2, 5, 3, 6],
-  },
-  {
-    name: "❄️ Хрустальный Вальс",
-    genre: "Вальс цветов и льда",
-    tempo: 112,
-    celesta: [7, 0, 10, 12, 13, 0, 12, 10, 11, 0, 9, 7, 8, 0, 7, 0],
-    harp: [1, 4, 4, 1, 5, 7, 7, 5, 4, 6, 6, 4, 1, 4, 4, 1],
-    cello: [1, 0, 0, 5, 0, 0, 4, 0, 0, 2, 0, 0, 1, 0, 0, 0],
-    flute: [0, 10, 12, 0, 13, 14, 12, 0, 11, 9, 0, 7, 8, 9, 7, 0],
-    drums: [1, 4, 4, 2, 4, 4, 1, 4, 4, 2, 6, 4, 1, 4, 4, 6],
-  },
-  {
-    name: "🌟 Звёздный Хорал",
-    genre: "Торжественный гимн",
-    tempo: 92,
-    celesta: [7, 8, 9, 10, 11, 10, 9, 13, 12, 11, 10, 9, 8, 9, 7, 7],
-    harp: [1, 2, 3, 4, 5, 4, 3, 7, 6, 5, 4, 3, 2, 4, 1, 1],
-    cello: [1, 0, 3, 0, 4, 0, 7, 0, 5, 0, 4, 0, 2, 0, 1, 0],
-    flute: [7, 0, 9, 0, 11, 0, 13, 0, 12, 0, 10, 0, 8, 0, 7, 0],
-    drums: [1, 0, 4, 0, 2, 0, 4, 0, 1, 0, 4, 0, 2, 0, 6, 0],
-  },
-  {
-    name: "⚓ Огни Мурманска",
-    genre: "Полярная романтика",
-    tempo: 98,
-    celesta: [9, 11, 13, 11, 9, 7, 5, 7, 8, 10, 12, 10, 9, 7, 5, 0],
-    harp: [3, 5, 7, 9, 7, 5, 3, 5, 2, 4, 6, 8, 5, 7, 3, 0],
-    cello: [3, 0, 0, 0, 5, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0],
-    flute: [0, 13, 0, 11, 0, 9, 0, 7, 0, 12, 0, 10, 0, 9, 0, 0],
-    drums: [1, 5, 4, 5, 2, 5, 1, 4, 1, 5, 4, 5, 2, 5, 3, 6],
-  },
-  {
-    name: "🌲 Таёжная Сказка",
-    genre: "Эпический фолк",
-    tempo: 110,
-    celesta: [10, 9, 7, 5, 7, 9, 10, 13, 14, 13, 10, 9, 7, 8, 7, 0],
-    harp: [4, 1, 4, 5, 4, 1, 4, 7, 5, 2, 5, 7, 4, 2, 1, 0],
-    cello: [4, 0, 1, 0, 4, 0, 7, 0, 5, 0, 2, 0, 4, 0, 1, 0],
-    flute: [10, 0, 7, 0, 9, 0, 13, 0, 14, 0, 10, 0, 9, 0, 7, 0],
-    drums: [1, 4, 5, 4, 2, 4, 5, 4, 1, 4, 5, 4, 2, 4, 6, 4],
-  },
-];
-
-const TOTEM_PETS = ["Полярная сова", "Северный лис", "Таёжная рысь", "Белый медведь"];
-
-function generateProceduralGifts(count = 144) {
-  const shapes = BOX_SHAPES.map((b) => b.id);
-  const seals = WAX_SEALS.map((w) => w.id);
-  const ribbons = ["#fbbf24", "#fef08a", "#38bdf8", "#f43f5e", "#34d399"];
-  const cities = ["Мирный", "Архангельск", "Санкт-Петербург", "Ярославль", "Уфа", "Мурманск", "Казань"];
-  const names = ["Мастер Илья", "Анна (Ручная лепка)", "Тимур", "Елена", "Дмитрий", "София", "Артём"];
-  const list = [];
-
-  for (let seq = 0; seq < count; seq++) {
-    const preset = MELODY_PRESETS[seq % MELODY_PRESETS.length];
-    const blueprint = VOXEL_BLUEPRINTS[seq % VOXEL_BLUEPRINTS.length];
-
-    const wishLen = 150 + ((seq * 31) % 250);
-    const candles = seq % 4 === 0 ? 0 : (seq * 2) % 9;
-    const engrave = "Ручная работа • 2026";
-
-    const scoreObj = computeAntiSybilScoreDetails({
-      wishCharCount: wishLen,
-      celestaTrack: preset.celesta,
-      harpTrack: preset.harp,
-      celloTrack: preset.cello,
-      fluteTrack: preset.flute,
-      voxelsCount: blueprint.blocks.length,
-      engravingText: engrave,
-      candlesCount: candles,
-    });
-
-    list.push({
-      id: `gift-node-${seq}`,
-      author_id: `user-${seq}`,
-      created_order: seq,
-      offline: true,
-      quality_score: scoreObj.total,
-      coordinates: computeFibonacciSpiralSlot(seq),
-      snowglobe: {
-        sculpture_id: blueprint.id,
-        voxels: blueprint.blocks,
-        base_material: BASE_MATERIALS[seq % BASE_MATERIALS.length].id,
-        glitter_color: ["#fde047", "#38bdf8", "#f472b6", "#34d399"][seq % 4],
-        custom_craft_title: blueprint.title,
-        engraving_text: engrave,
-      },
-      packaging: {
-        box_shape: shapes[seq % shapes.length],
-        paper_pattern: "nordic_knit",
-        ribbon_color: ribbons[seq % ribbons.length],
-        wax_seal_stamp: seals[seq % seals.length],
-      },
-      melody: {
-        tempo_bpm: preset.tempo,
-        celesta_track: [...preset.celesta],
-        harp_track: [...preset.harp],
-        cello_track: [...preset.cello],
-        flute_track: [...preset.flute],
-        drum_track: [...(preset.drums || DRUM_GROOVE_PRESETS[0].pattern)],
-      },
-      card_preview: {
-        teaser_tag: `${blueprint.title} • Шар #${seq + 1}`,
-        author_display_name: `${names[seq % names.length]}`,
-        city: cities[seq % cities.length],
-        totem_pet: TOTEM_PETS[seq % TOTEM_PETS.length],
-      },
-      secret_wish:
-        "В мире, переполненном машинами, я собрал этот снежный шар для тебя вручную — кубик за кубиком. Пусть в новом году дома ждёт живое тепло и уют!",
-      wish_char_count: wishLen,
-      candles_count: candles,
-    });
-  }
-
-  list.sort(
-    (a, b) =>
-      b.quality_score - a.quality_score || a.created_order - b.created_order
-  );
-  list.forEach((gift, sortedSeq) => {
-    gift.coordinates = computeFibonacciSpiralSlot(sortedSeq);
-  });
-  return list;
-}
-
-// ============================================================================
-// 2. ZERO-OVERLAP 5-VOICE CHAMBER ORCHESTRA & DRUMS DAW ENGINE (v12.0)
-// ============================================================================
-class ChamberOrchestraSynth {
-  constructor() {
-    this.ctx = null;
-    this.sessionMasterGain = null;
-    this.activeOscillators = new Set();
-    this.timers = [];
-    this.activePlayingId = null;
-    this.isLooping = false;
-    this.trackConfig = {
-      celesta: { muted: false, solo: false, volume: 0.9 },
-      harp: { muted: false, solo: false, volume: 0.85 },
-      cello: { muted: false, solo: false, volume: 0.85 },
-      flute: { muted: false, solo: false, volume: 0.85 },
-      drums: { muted: false, solo: false, volume: 0.85 },
-    };
-    this.listeners = new Set();
-  }
-
-  subscribe(fn) {
-    this.listeners.add(fn);
-    return () => this.listeners.delete(fn);
-  }
-
-  notify(step = null) {
-    const state = {
-      playingId: this.activePlayingId,
-      step,
-      isPlaying: Boolean(this.activePlayingId),
-      isLooping: this.isLooping,
-    };
-    this.listeners.forEach((fn) => fn(state));
-  }
-
-  setTrackMix(instId, patch) {
-    if (!this.trackConfig[instId]) return;
-    this.trackConfig[instId] = { ...this.trackConfig[instId], ...patch };
-  }
-
-  setLooping(loopFlag) {
-    this.isLooping = Boolean(loopFlag);
-    this.notify(null);
-  }
-
-  init() {
-    if (!this.ctx) {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (AudioCtx) this.ctx = new AudioCtx();
-    }
-    if (this.ctx && this.ctx.state === "suspended") {
-      this.ctx.resume();
-    }
-  }
-
-  stop() {
-    this.timers.forEach((t) => window.clearTimeout(t));
-    this.timers = [];
-
-    if (this.ctx && this.sessionMasterGain) {
-      const oldBus = this.sessionMasterGain;
-      this.sessionMasterGain = null;
-      try {
-        const now = this.ctx.currentTime;
-        oldBus.gain.cancelScheduledValues(now);
-        oldBus.gain.setValueAtTime(Math.max(0.0001, oldBus.gain.value), now);
-        oldBus.gain.exponentialRampToValueAtTime(0.0001, now + 0.015);
-        window.setTimeout(() => {
-          try {
-            oldBus.disconnect();
-          } catch {}
-        }, 25);
-      } catch {
-        try {
-          oldBus.disconnect();
-        } catch {}
-      }
-    }
-
-    this.activeOscillators.forEach((osc) => {
-      try {
-        osc.stop();
-        osc.disconnect();
-      } catch {}
-    });
-    this.activeOscillators.clear();
-    this.activePlayingId = null;
-    this.notify(null);
-  }
-
-  createFreshSessionBus() {
-    this.init();
-    if (!this.ctx) return null;
-    const bus = this.ctx.createGain();
-    bus.gain.setValueAtTime(1.0, this.ctx.currentTime);
-    bus.connect(this.ctx.destination);
-    this.sessionMasterGain = bus;
-    return bus;
-  }
-
-  isInstrumentAudible(instrument) {
-    const anySolo = Object.values(this.trackConfig).some((cfg) => cfg.solo);
-    const cfg = this.trackConfig[instrument] || {
-      muted: false,
-      solo: false,
-      volume: 0.85,
-    };
-    if (anySolo) return cfg.solo;
-    return !cfg.muted;
-  }
-
-  registerOsc(osc) {
-    this.activeOscillators.add(osc);
-    osc.onended = () => {
-      this.activeOscillators.delete(osc);
-    };
-  }
-
-  triggerDrumHit(drumIdx, startTime, targetBus = null) {
-    if (!this.ctx || drumIdx <= 0) return;
-    if (!this.isInstrumentAudible("drums")) return;
-    const destination =
-      targetBus || this.sessionMasterGain || this.ctx.destination;
-    const vol = this.trackConfig.drums?.volume ?? 0.85;
-
-    if (drumIdx === 1) {
-      // 1: Warm Kick (Тёплая Бочка)
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(130, startTime);
-      osc.frequency.exponentialRampToValueAtTime(34, startTime + 0.14);
-      gain.gain.setValueAtTime(0.36 * vol, startTime);
-      gain.gain.exponentialRampToValueAtTime(0.0008, startTime + 0.22);
-      osc.connect(gain);
-      gain.connect(destination);
-      this.registerOsc(osc);
-      osc.start(startTime);
-      osc.stop(startTime + 0.24);
-    } else if (drumIdx === 2 || drumIdx === 5) {
-      // 2: Brush Snare (Мягкий Малый) или 5: Frost Shaker (Шейкер инея)
-      const dur = drumIdx === 2 ? 0.14 : 0.065;
-      const bufSize = Math.floor(this.ctx.sampleRate * dur);
-      const buffer = this.ctx.createBuffer(1, bufSize, this.ctx.sampleRate);
-      const data = buffer.getChannelData(0);
-      for (let i = 0; i < bufSize; i++) data[i] = Math.random() * 2 - 1;
-      const noise = this.ctx.createBufferSource();
-      noise.buffer = buffer;
-      const filter = this.ctx.createBiquadFilter();
-      filter.type = drumIdx === 2 ? "bandpass" : "highpass";
-      filter.frequency.setValueAtTime(drumIdx === 2 ? 1850 : 5400, startTime);
-      const gain = this.ctx.createGain();
-      gain.gain.setValueAtTime((drumIdx === 2 ? 0.2 : 0.11) * vol, startTime);
-      gain.gain.exponentialRampToValueAtTime(0.0008, startTime + dur);
-      noise.connect(filter);
-      filter.connect(gain);
-      gain.connect(destination);
-      this.registerOsc(noise);
-      noise.start(startTime);
-    } else if (drumIdx === 3) {
-      // 3: Wood Rimshot (Щелчок)
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type = "triangle";
-      osc.frequency.setValueAtTime(840, startTime);
-      osc.frequency.exponentialRampToValueAtTime(280, startTime + 0.045);
-      gain.gain.setValueAtTime(0.22 * vol, startTime);
-      gain.gain.exponentialRampToValueAtTime(0.0008, startTime + 0.055);
-      osc.connect(gain);
-      gain.connect(destination);
-      this.registerOsc(osc);
-      osc.start(startTime);
-      osc.stop(startTime + 0.06);
-    } else if (drumIdx === 4 || drumIdx === 6) {
-      // 4: Sleigh Bells (Бубенцы саней) или 6: Crystal Triangle (Треугольник)
-      const partials =
-        drumIdx === 4 ? [2650, 3480, 4920] : [3120, 6240];
-      const decay = drumIdx === 6 ? 0.42 : 0.15;
-      partials.forEach((f) => {
-        const osc = this.ctx.createOscillator();
-        const gain = this.ctx.createGain();
-        osc.type = "sine";
-        osc.frequency.setValueAtTime(f, startTime);
-        gain.gain.setValueAtTime(0.065 * vol, startTime);
-        gain.gain.exponentialRampToValueAtTime(0.0008, startTime + decay);
-        osc.connect(gain);
-        gain.connect(destination);
-        this.registerOsc(osc);
-        osc.start(startTime);
-        osc.stop(startTime + decay + 0.02);
-      });
-    }
-  }
-
-  triggerVoice(instrument, freq, startTime, duration, targetBus = null) {
-    if (!this.ctx || freq <= 0) return;
-    if (!this.isInstrumentAudible(instrument)) return;
-
-    const destination = targetBus || this.sessionMasterGain || this.ctx.destination;
-    const vol = this.trackConfig[instrument]?.volume ?? 0.85;
-
-    if (instrument === "celesta") {
-      const osc = this.ctx.createOscillator();
-      const overtone = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      const overGain = this.ctx.createGain();
-
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(freq, startTime);
-      overtone.type = "sine";
-      overtone.frequency.setValueAtTime(freq * 3.0, startTime);
-
-      overGain.gain.setValueAtTime(0.08 * vol, startTime);
-      overGain.gain.exponentialRampToValueAtTime(
-        0.0008,
-        startTime + duration * 0.4
-      );
-
-      gain.gain.setValueAtTime(0.0008, startTime);
-      gain.gain.linearRampToValueAtTime(0.18 * vol, startTime + 0.015);
-      gain.gain.exponentialRampToValueAtTime(
-        0.0008,
-        startTime + duration * 1.35
-      );
-
-      osc.connect(gain);
-      overtone.connect(overGain);
-      overGain.connect(gain);
-      gain.connect(destination);
-
-      this.registerOsc(osc);
-      this.registerOsc(overtone);
-      osc.start(startTime);
-      overtone.start(startTime);
-      osc.stop(startTime + duration * 1.45);
-      overtone.stop(startTime + duration * 1.45);
-    } else if (instrument === "harp") {
-      const osc = this.ctx.createOscillator();
-      const filter = this.ctx.createBiquadFilter();
-      const gain = this.ctx.createGain();
-
-      osc.type = "triangle";
-      osc.frequency.setValueAtTime(freq * 0.5, startTime);
-
-      filter.type = "lowpass";
-      filter.frequency.setValueAtTime(freq * 3.0, startTime);
-      filter.frequency.exponentialRampToValueAtTime(
-        freq * 0.7,
-        startTime + duration
-      );
-
-      gain.gain.setValueAtTime(0.0008, startTime);
-      gain.gain.linearRampToValueAtTime(0.22 * vol, startTime + 0.02);
-      gain.gain.exponentialRampToValueAtTime(
-        0.0008,
-        startTime + duration * 1.55
-      );
-
-      osc.connect(filter);
-      filter.connect(gain);
-      gain.connect(destination);
-
-      this.registerOsc(osc);
-      osc.start(startTime);
-      osc.stop(startTime + duration * 1.65);
-    } else if (instrument === "cello") {
-      const osc = this.ctx.createOscillator();
-      const vibrato = this.ctx.createOscillator();
-      const vibratoGain = this.ctx.createGain();
-      const filter = this.ctx.createBiquadFilter();
-      const gain = this.ctx.createGain();
-
-      osc.type = "sawtooth";
-      osc.frequency.setValueAtTime(freq * 0.5, startTime);
-
-      vibrato.frequency.setValueAtTime(5.2, startTime);
-      vibratoGain.gain.setValueAtTime(2.5, startTime);
-      vibrato.connect(vibratoGain);
-      vibratoGain.connect(osc.frequency);
-
-      filter.type = "lowpass";
-      filter.frequency.setValueAtTime(freq * 1.8, startTime);
-
-      gain.gain.setValueAtTime(0.0008, startTime);
-      gain.gain.linearRampToValueAtTime(0.16 * vol, startTime + 0.09);
-      gain.gain.exponentialRampToValueAtTime(
-        0.0008,
-        startTime + duration * 1.9
-      );
-
-      osc.connect(filter);
-      filter.connect(gain);
-      gain.connect(destination);
-
-      this.registerOsc(osc);
-      this.registerOsc(vibrato);
-      osc.start(startTime);
-      vibrato.start(startTime);
-      osc.stop(startTime + duration * 2.0);
-      vibrato.stop(startTime + duration * 2.0);
-    } else if (instrument === "flute") {
-      const osc = this.ctx.createOscillator();
-      const vibrato = this.ctx.createOscillator();
-      const vibratoGain = this.ctx.createGain();
-      const gain = this.ctx.createGain();
-
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(freq * 1.5, startTime);
-
-      vibrato.frequency.setValueAtTime(6.0, startTime);
-      vibratoGain.gain.setValueAtTime(4.0, startTime);
-      vibrato.connect(vibratoGain);
-      vibratoGain.connect(osc.frequency);
-
-      gain.gain.setValueAtTime(0.0008, startTime);
-      gain.gain.linearRampToValueAtTime(0.15 * vol, startTime + 0.06);
-      gain.gain.exponentialRampToValueAtTime(
-        0.0008,
-        startTime + duration * 1.4
-      );
-
-      osc.connect(gain);
-      gain.connect(destination);
-
-      this.registerOsc(osc);
-      this.registerOsc(vibrato);
-      osc.start(startTime);
-      vibrato.start(startTime);
-      osc.stop(startTime + duration * 1.5);
-      vibrato.stop(startTime + duration * 1.5);
-    }
-  }
-
-  playSingleNote(instr, noteIdx) {
-    this.init();
-    if (!this.ctx || noteIdx <= 0) return;
-    if (instr === "drums") {
-      this.triggerDrumHit(
-        noteIdx,
-        this.ctx.currentTime + 0.01,
-        this.ctx.destination
-      );
-      return;
-    }
-    const freq = NOTE_FREQUENCIES[noteIdx] || 440;
-    this.triggerVoice(
-      instr,
-      freq,
-      this.ctx.currentTime + 0.01,
-      0.38,
-      this.ctx.destination
-    );
-  }
-
-  toggleMelody(
-    playbackId,
-    tempoBpm,
-    celestaTrack = [],
-    harpTrack = [],
-    celloTrack = [],
-    fluteTrack = [],
-    drumTrack = [],
-    onStepCallback = null
-  ) {
-    if (this.activePlayingId === playbackId) {
-      this.stop();
-      if (onStepCallback) onStepCallback(null);
-      return false;
-    }
-    this.playMelody(
-      tempoBpm,
-      celestaTrack,
-      harpTrack,
-      celloTrack,
-      fluteTrack,
-      drumTrack,
-      onStepCallback,
-      playbackId
-    );
-    return true;
-  }
-
-  playMelody(
-    tempoBpm,
-    celestaTrack = [],
-    harpTrack = [],
-    celloTrack = [],
-    fluteTrack = [],
-    drumTrack = [],
-    onStepCallback = null,
-    playbackId = "studio-preview"
-  ) {
-    this.stop();
-    const bus = this.createFreshSessionBus();
-    if (!this.ctx || !bus) return;
-
-    this.activePlayingId = playbackId;
-    const c16 = normalizeTrackTo16Steps(celestaTrack);
-    const h16 = normalizeTrackTo16Steps(harpTrack);
-    const v16 = normalizeTrackTo16Steps(celloTrack);
-    const f16 = normalizeTrackTo16Steps(fluteTrack);
-    const d16 = normalizeTrackTo16Steps(drumTrack);
-
-    const totalSteps = 16;
-    const stepSec = 60 / (tempoBpm || 104) / 2;
-    const now = this.ctx.currentTime + 0.04;
-
-    for (let step = 0; step < totalSteps; step++) {
-      const t = now + step * stepSec;
-      const cNote = c16[step] || 0;
-      const hNote = h16[step] || 0;
-      const vNote = v16[step] || 0;
-      const fNote = f16[step] || 0;
-      const dHit = d16[step] || 0;
-
-      if (cNote > 0)
-        this.triggerVoice("celesta", NOTE_FREQUENCIES[cNote], t, stepSec, bus);
-      if (hNote > 0)
-        this.triggerVoice("harp", NOTE_FREQUENCIES[hNote], t, stepSec, bus);
-      if (vNote > 0)
-        this.triggerVoice(
-          "cello",
-          NOTE_FREQUENCIES[vNote],
-          t,
-          stepSec * 1.4,
-          bus
-        );
-      if (fNote > 0)
-        this.triggerVoice(
-          "flute",
-          NOTE_FREQUENCIES[fNote],
-          t,
-          stepSec * 1.1,
-          bus
-        );
-      if (dHit > 0) this.triggerDrumHit(dHit, t, bus);
-
-      const tid = window.setTimeout(() => {
-        if (this.activePlayingId !== playbackId) return;
-        this.notify(step);
-        if (onStepCallback) onStepCallback(step);
-      }, step * stepSec * 1000);
-      this.timers.push(tid);
-    }
-
-    const totalDurationMs = totalSteps * stepSec * 1000 + 70;
-    const endTid = window.setTimeout(() => {
-      if (this.activePlayingId !== playbackId) return;
-      if (this.isLooping) {
-        this.playMelody(
-          tempoBpm,
-          c16,
-          h16,
-          v16,
-          f16,
-          d16,
-          onStepCallback,
-          playbackId
-        );
-      } else {
-        this.activePlayingId = null;
-        this.notify(null);
-        if (onStepCallback) onStepCallback(null);
-      }
-    }, totalDurationMs);
-    this.timers.push(endTid);
-  }
-
-  playOwlChime() {
-    this.init();
-    if (!this.ctx) return;
-    const now = this.ctx.currentTime + 0.02;
-    [523.25, 659.25, 783.99, 1046.5, 1174.66].forEach((f, idx) => {
-      this.triggerVoice(
-        "celesta",
-        f,
-        now + idx * 0.1,
-        0.55,
-        this.ctx.destination
-      );
-    });
-  }
-
-  toggleCozyHearthAmbient(enable) {
-    this.init();
-    if (!this.ctx) return false;
-    if (this.hearthInterval) {
-      window.clearInterval(this.hearthInterval);
-      this.hearthInterval = null;
-    }
-    if (this.hearthWindNode) {
-      try {
-        this.hearthWindNode.stop();
-        this.hearthWindNode.disconnect();
-      } catch {}
-      this.hearthWindNode = null;
-    }
-    if (!enable) return false;
-
-    // 1. Мягкий фоновый гул камина и зимнего ветра
-    const dur = 4.0;
-    const bufSize = Math.floor(this.ctx.sampleRate * dur);
-    const buffer = this.ctx.createBuffer(1, bufSize, this.ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < bufSize; i++) {
-      data[i] = (Math.random() * 2 - 1) * 0.35;
-    }
-    const windSource = this.ctx.createBufferSource();
-    windSource.buffer = buffer;
-    windSource.loop = true;
-
-    const lowFilter = this.ctx.createBiquadFilter();
-    lowFilter.type = "lowpass";
-    lowFilter.frequency.setValueAtTime(290, this.ctx.currentTime);
-
-    const windGain = this.ctx.createGain();
-    windGain.gain.setValueAtTime(0.055, this.ctx.currentTime);
-
-    windSource.connect(lowFilter);
-    lowFilter.connect(windGain);
-    windGain.connect(this.ctx.destination);
-    windSource.start();
-    this.hearthWindNode = windSource;
-
-    // 2. Потрескивание угольков и далёкие рождественские бубенцы
-    this.hearthInterval = window.setInterval(() => {
-      if (!this.ctx) return;
-      const now = this.ctx.currentTime;
-      // Щелчок уголька в камине
-      if (Math.random() < 0.78) {
-        const crackleOsc = this.ctx.createOscillator();
-        const crackleGain = this.ctx.createGain();
-        crackleOsc.type = "triangle";
-        crackleOsc.frequency.setValueAtTime(
-          900 + Math.random() * 1900,
-          now
-        );
-        crackleGain.gain.setValueAtTime(0.025, now);
-        crackleGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.035);
-        crackleOsc.connect(crackleGain);
-        crackleGain.connect(this.ctx.destination);
-        crackleOsc.start(now);
-        crackleOsc.stop(now + 0.04);
-      }
-      // Далёкий звон рождественского колокольчика
-      if (Math.random() < 0.32) {
-        const bellFreqs = [1046.5, 1318.5, 1567.98, 2093.0];
-        const f = bellFreqs[Math.floor(Math.random() * bellFreqs.length)];
-        const bellOsc = this.ctx.createOscillator();
-        const bellGain = this.ctx.createGain();
-        bellOsc.type = "sine";
-        bellOsc.frequency.setValueAtTime(f, now);
-        bellGain.gain.setValueAtTime(0.022, now);
-        bellGain.gain.exponentialRampToValueAtTime(0.0004, now + 0.9);
-        bellOsc.connect(bellGain);
-        bellGain.connect(this.ctx.destination);
-        bellOsc.start(now);
-        bellOsc.stop(now + 0.95);
-      }
-    }, 320);
-
-    return true;
-  }
-}
-
-const musicBoxSynth = new ChamberOrchestraSynth();
-
-// ============================================================================
-// 3. ИНТЕРАКТИВНЫЙ 3D-ПРОСМОТРЩИК ХРУСТАЛЬНОГО ШАРА (VOXEL SNOWGLOBE VIEWER)
-// ============================================================================
-function VoxelSnowglobe3DViewer({
-  voxels = [],
-  baseMaterial = "mahogany",
-  glitterColor = "#fde047",
-  engravingText = "Свет 2026",
-  size = "sm",
-}) {
-  const mountRef = useRef(null);
-  const dim = size === "lg" ? 260 : 132;
-
-  useEffect(() => {
-    const container = mountRef.current;
-    if (!container) return;
-
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 80);
-    camera.position.set(0, 1.8, 11.6);
-    camera.lookAt(0, -0.35, 0);
-
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    renderer.setSize(dim, dim);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    container.innerHTML = "";
-    container.appendChild(renderer.domElement);
-
-    scene.add(new THREE.AmbientLight("#ffffff", 1.55));
-    const dl = new THREE.DirectionalLight("#fef08a", 2.4);
-    dl.position.set(8, 14, 10);
-    scene.add(dl);
-
-    const rootGroup = new THREE.Group();
-    scene.add(rootGroup);
-
-    const baseColor = BASE_MAT_COLOR_MAP[baseMaterial] || "#5c2409";
-    const baseMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(3.2, 3.65, 1.25, 28),
-      new THREE.MeshStandardMaterial({
-        color: baseColor,
-        roughness: 0.4,
-        metalness: 0.35,
-      })
-    );
-    baseMesh.position.y = -3.0;
-    rootGroup.add(baseMesh);
-
-    const rimMesh = new THREE.Mesh(
-      new THREE.TorusGeometry(3.25, 0.14, 10, 32),
-      new THREE.MeshStandardMaterial({
-        color: "#fbbf24",
-        metalness: 0.85,
-        roughness: 0.2,
-      })
-    );
-    rimMesh.rotation.x = Math.PI / 2;
-    rimMesh.position.y = -2.38;
-    rootGroup.add(rimMesh);
-
-    const vSize = 0.5;
-    const blockGeo = new THREE.BoxGeometry(
-      vSize * 0.95,
-      vSize * 0.95,
-      vSize * 0.95
-    );
-    const activeVoxels =
-      voxels && voxels.length > 0 ? voxels : VOXEL_BLUEPRINTS[0].blocks;
-
-    activeVoxels.forEach((v) => {
-      const m = new THREE.Mesh(
-        blockGeo,
-        new THREE.MeshStandardMaterial({
-          color: v.color || "#fbbf24",
-          roughness: 0.28,
-          metalness: 0.15,
-        })
-      );
-      m.position.set(
-        (v.x - 3.5) * vSize,
-        -2.05 + v.y * vSize,
-        (v.z - 3.5) * vSize
-      );
-      rootGroup.add(m);
-    });
-
-    const glitterGeo = new THREE.BufferGeometry();
-    const gCount = 48;
-    const gPos = new Float32Array(gCount * 3);
-    for (let i = 0; i < gCount; i++) {
-      const r = Math.random() * 2.7;
-      const th = Math.random() * Math.PI * 2;
-      const ph = Math.random() * Math.PI;
-      gPos[i * 3] = r * Math.sin(ph) * Math.cos(th);
-      gPos[i * 3 + 1] = 0.3 + r * Math.cos(ph);
-      gPos[i * 3 + 2] = r * Math.sin(ph) * Math.sin(th);
-    }
-    glitterGeo.setAttribute("position", new THREE.BufferAttribute(gPos, 3));
-    const glitterMat = new THREE.PointsMaterial({
-      color: glitterColor || "#fde047",
-      size: 0.22,
-      transparent: true,
-      opacity: 0.85,
-    });
-    const glitterPoints = new THREE.Points(glitterGeo, glitterMat);
-    rootGroup.add(glitterPoints);
-
-    const domeMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(3.45, 28, 22),
-      new THREE.MeshPhongMaterial({
-        color: "#e0f2fe",
-        transparent: true,
-        opacity: 0.22,
-        shininess: 120,
-        depthWrite: false,
-      })
-    );
-    domeMesh.position.y = 0.4;
-    rootGroup.add(domeMesh);
-
-    let isDragging = false;
-    let prevX = 0;
-    let prevY = 0;
-    let rotY = 0.45;
-    let rotX = 0.12;
-
-    const onDown = (e) => {
-      isDragging = true;
-      prevX = e.clientX ?? e.touches?.[0]?.clientX ?? 0;
-      prevY = e.clientY ?? e.touches?.[0]?.clientY ?? 0;
-    };
-    const onMove = (e) => {
-      if (!isDragging) return;
-      const cx = e.clientX ?? e.touches?.[0]?.clientX ?? 0;
-      const cy = e.clientY ?? e.touches?.[0]?.clientY ?? 0;
-      rotY += (cx - prevX) * 0.015;
-      rotX = Math.max(-0.4, Math.min(0.55, rotX + (cy - prevY) * 0.012));
-      prevX = cx;
-      prevY = cy;
-    };
-    const onUp = () => {
-      isDragging = false;
-    };
-
-    const dom = renderer.domElement;
-    dom.addEventListener("mousedown", onDown);
-    dom.addEventListener("touchstart", onDown, { passive: true });
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("touchmove", onMove, { passive: true });
-    window.addEventListener("mouseup", onUp);
-    window.addEventListener("touchend", onUp);
-
-    let frameId;
-    const animate = () => {
-      frameId = requestAnimationFrame(animate);
-      if (!isDragging) rotY += 0.009;
-      rootGroup.rotation.y = rotY;
-      rootGroup.rotation.x = rotX;
-      glitterPoints.rotation.y -= 0.005;
-      renderer.render(scene, camera);
-    };
-    animate();
-
-    return () => {
-      cancelAnimationFrame(frameId);
-      dom.removeEventListener("mousedown", onDown);
-      dom.removeEventListener("touchstart", onDown);
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("touchmove", onMove);
-      window.removeEventListener("mouseup", onUp);
-      window.removeEventListener("touchend", onUp);
-      renderer.dispose();
-    };
-  }, [voxels, baseMaterial, glitterColor, dim]);
-
-  return (
-    <div className="flex flex-col items-center shrink-0">
-      <div
-        ref={mountRef}
-        style={{ width: dim, height: dim }}
-        className="rounded-2xl border border-amber-400/35 bg-gradient-to-b from-slate-900/90 to-slate-950 cursor-grab active:cursor-grabbing overflow-hidden shadow-inner"
-        title="Потяните мышью или пальцем для вращения 3D-шара"
-      />
-      {engravingText && (
-        <div className="mt-1.5 px-2.5 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/35 text-[10px] font-mono text-amber-200 max-w-[180px] truncate">
-          «{engravingText}»
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ============================================================================
-// 4. МОДАЛЬНОЕ ОКНО МАСТЕРСКОЙ 3D-ШАРА, КВИНТОВОГО КРУГА И 5 ДОРОЖЕК (v14.0)
-// ============================================================================
-function GiftWorkshopModal({ isOpen, onClose, onGiftCreated, remainingGifts = null, maxGifts = 3 }) {
-  const [stepTab, setStepTab] = useState(0);
-  const [voxels, setVoxels] = useState(() => [...VOXEL_BLUEPRINTS[0].blocks]);
-  const [activeLayerY, setActiveLayerY] = useState(2);
-  const [selectedColor, setSelectedColor] = useState("#fbbf24");
-  const [baseMaterial, setBaseMaterial] = useState("mahogany");
-  const [glitterColor, setGlitterColor] = useState("#fde047");
-  const [engravingText, setEngravingText] = useState("Ручная работа • 2026");
-
-  const [scaleId, setScaleId] = useState("pentatonic");
-  const [tempoBpm, setTempoBpm] = useState(104);
-  const [activeInstrument, setActiveInstrument] = useState("celesta");
-  const [celestaTrack, setCelestaTrack] = useState(() => [
-    ...MELODY_PRESETS[0].celesta,
-  ]);
-  const [harpTrack, setHarpTrack] = useState(() => [...MELODY_PRESETS[0].harp]);
-  const [celloTrack, setCelloTrack] = useState(() => [
-    ...MELODY_PRESETS[0].cello,
-  ]);
-  const [fluteTrack, setFluteTrack] = useState(() => [
-    ...MELODY_PRESETS[0].flute,
-  ]);
-  const [drumTrack, setDrumTrack] = useState(() => [
-    ...MELODY_PRESETS[0].drums,
-  ]);
-
-  const [tonicSectorIdx, setTonicSectorIdx] = useState(0);
-  const [activeBarIdx, setActiveBarIdx] = useState(0);
-  const [barSlots, setBarSlots] = useState([
-    { sectorIdx: 0, ring: "major", label: "C" },
-    { sectorIdx: 1, ring: "major", label: "G" },
-    { sectorIdx: 0, ring: "minor", label: "Am" },
-    { sectorIdx: 11, ring: "major", label: "F" },
-  ]);
-  const [aiMoodPrompt, setAiMoodPrompt] = useState(
-    "Сказочный рождественский вальс со снежными бубенцами"
-  );
-
-  const [teaserTag, setTeaserTag] = useState("Тёплый маяк Севера");
-  const [secretWish, setSecretWish] = useState(
-    WISH_INSPIRATION_PROMPTS[0].text
-  );
-  const [authorName, setAuthorName] = useState("Хранитель Огня");
-  const [city, setCity] = useState("Санкт-Петербург");
-  const [totemPet, setTotemPet] = useState(TOTEM_PETS[0]);
-  const [contactHandle, setContactHandle] = useState("");
-  const [boxShape, setBoxShape] = useState("cube");
-  const [waxSeal, setWaxSeal] = useState("owl");
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [submitError, setSubmitError] = useState("");
-  const [restoredProgress, setRestoredProgress] = useState(false);
-
-  // Загружаем сохранённый прогресс при открытии модалки
-  useEffect(() => {
-    if (!isOpen) return;
-    const saved = loadDraft();
-    if (saved) {
-      setVoxels(saved.voxels || [...VOXEL_BLUEPRINTS[0].blocks]);
-      setBaseMaterial(saved.baseMaterial || "mahogany");
-      setGlitterColor(saved.glitterColor || "#fde047");
-      setEngravingText(saved.engravingText || "Ручная работа • 2026");
-      setScaleId(saved.scaleId || "pentatonic");
-      setTempoBpm(saved.tempoBpm || 104);
-      setCelestaTrack(saved.celestaTrack || [...MELODY_PRESETS[0].celesta]);
-      setHarpTrack(saved.harpTrack || [...MELODY_PRESETS[0].harp]);
-      setCelloTrack(saved.celloTrack || [...MELODY_PRESETS[0].cello]);
-      setFluteTrack(saved.fluteTrack || [...MELODY_PRESETS[0].flute]);
-      setDrumTrack(saved.drumTrack || [...MELODY_PRESETS[0].drums]);
-      setTonicSectorIdx(saved.tonicSectorIdx || 0);
-      setActiveBarIdx(saved.activeBarIdx || 0);
-      setBarSlots(saved.barSlots || [
-        { sectorIdx: 0, ring: "major", label: "C" },
-        { sectorIdx: 1, ring: "major", label: "G" },
-        { sectorIdx: 0, ring: "minor", label: "Am" },
-        { sectorIdx: 11, ring: "major", label: "F" },
-      ]);
-      setAiMoodPrompt(saved.aiMoodPrompt || "Сказочный рождественский вальс со снежными бубенцами");
-      setTeaserTag(saved.teaserTag || "Тёплый маяк Севера");
-      setSecretWish(saved.secretWish || WISH_INSPIRATION_PROMPTS[0].text);
-      setAuthorName(saved.authorName || "Хранитель Огня");
-      setCity(saved.city || "Санкт-Петербург");
-      setTotemPet(saved.totemPet || TOTEM_PETS[0]);
-      setContactHandle(saved.contactHandle || "");
-      setBoxShape(saved.boxShape || "cube");
-      setWaxSeal(saved.waxSeal || "owl");
-      setStepTab(saved.stepTab || 0);
-      setRestoredProgress(true);
-      setTimeout(() => setRestoredProgress(false), 4000);
-    }
-  }, [isOpen]);
-
-  // Автосохранение при изменении данных
-  useEffect(() => {
-    if (!isOpen) return;
-    const timer = setTimeout(() => {
-      saveDraft({
-        voxels,
-        baseMaterial,
-        glitterColor,
-        engravingText,
-        scaleId,
-        tempoBpm,
-        celestaTrack,
-        harpTrack,
-        celloTrack,
-        fluteTrack,
-        drumTrack,
-        tonicSectorIdx,
-        activeBarIdx,
-        barSlots,
-        aiMoodPrompt,
-        teaserTag,
-        secretWish,
-        authorName,
-        city,
-        totemPet,
-        contactHandle,
-        boxShape,
-        waxSeal,
-        stepTab,
-      });
-    }, 1500);
-    return () => clearTimeout(timer);
-  }, [isOpen, voxels, baseMaterial, glitterColor, engravingText, scaleId, tempoBpm,
-      celestaTrack, harpTrack, celloTrack, fluteTrack, drumTrack,
-      tonicSectorIdx, activeBarIdx, barSlots, aiMoodPrompt, teaserTag,
-      secretWish, authorName, city, totemPet, contactHandle, boxShape, waxSeal, stepTab]);
-
-  if (!isOpen) return null;
-
-  const voxelSafety = inspectVoxelGeometrySafety(voxels);
-  const effectiveContact = contactHandle.trim();
-  // Контакт не модерируется как публичный текст: его видит только партнёр
-  // после двойного согласия, а ссылки вида t.me/nick здесь законны.
-  const contactIsValid = effectiveContact.length >= 3;
-  const textSafety = inspectContentSafety({
-    Пожелание: secretWish,
-    Бирка: teaserTag,
-    Гравировка: engravingText,
-    Автор: authorName,
-    Город: city,
-  });
-  const limitReached = remainingGifts === 0;
-  const canSubmit =
-    voxelSafety.isSafe && textSafety.isSafe && contactIsValid && !isSubmitting && !limitReached;
-
-  const liveScore = computeAntiSybilScoreDetails({
-    wishText: secretWish,
-    celestaTrack,
-    harpTrack,
-    celloTrack,
-    fluteTrack,
-    drumTrack,
-    voxelsCount: voxels.length,
-    engravingText,
-    candlesCount: 1,
-  });
-
-  const handleScaleChange = (newScaleId) => {
-    setScaleId(newScaleId);
-    const qCelesta = quantizeTrackToScale(celestaTrack, newScaleId);
-    const qHarp = quantizeTrackToScale(harpTrack, newScaleId);
-    const qCello = quantizeTrackToScale(celloTrack, newScaleId);
-    const qFlute = quantizeTrackToScale(fluteTrack, newScaleId);
-    setCelestaTrack(qCelesta);
-    setHarpTrack(qHarp);
-    setCelloTrack(qCello);
-    setFluteTrack(qFlute);
-    musicBoxSynth.playMelody(
-      tempoBpm,
-      qCelesta,
-      qHarp,
-      qCello,
-      qFlute,
-      drumTrack
-    );
-  };
-
-  const handleSelectCircleSector = (sectorIdx, ring = "major") => {
-    const sector = CIRCLE_OF_FIFTHS_SECTORS[sectorIdx];
-    const nextBars = [...barSlots];
-    nextBars[activeBarIdx] = {
-      sectorIdx,
-      ring,
-      label: ring === "minor" ? sector.minor : sector.major,
-    };
-    setBarSlots(nextBars);
-    setTonicSectorIdx(sectorIdx);
-    const built = build16StepTracksFrom4Bars(nextBars, drumTrack);
-    setCelestaTrack(built.celesta);
-    setHarpTrack(built.harp);
-    setCelloTrack(built.cello);
-    setFluteTrack(built.flute);
-    setActiveBarIdx((prev) => (prev + 1) % 4);
-    musicBoxSynth.playSingleNote(
-      "celesta",
-      ring === "minor"
-        ? sector.minorVoicing.celesta[0]
-        : sector.majorVoicing.celesta[0]
-    );
-  };
-
-  const handleAiGenerateSymphony = () => {
-    const harmonized = harmonizeOrchestraFromWish(
-      `${aiMoodPrompt} ${secretWish}`,
-      scaleId
-    );
-    setTempoBpm(harmonized.tempo);
-    setCelestaTrack(harmonized.celesta);
-    setHarpTrack(harmonized.harp);
-    setCelloTrack(harmonized.cello);
-    setFluteTrack(harmonized.flute);
-    setDrumTrack(harmonized.drums);
-    musicBoxSynth.playMelody(
-      harmonized.tempo,
-      harmonized.celesta,
-      harmonized.harp,
-      harmonized.cello,
-      harmonized.flute,
-      harmonized.drums
-    );
-  };
-
-  const activeTrackArr =
-    activeInstrument === "celesta"
-      ? celestaTrack
-      : activeInstrument === "harp"
-      ? harpTrack
-      : activeInstrument === "cello"
-      ? celloTrack
-      : activeInstrument === "flute"
-      ? fluteTrack
-      : drumTrack;
-
-  const setActiveTrackStep = (stepIdx, noteVal) => {
-    musicBoxSynth.playSingleNote(activeInstrument, noteVal);
-    const updater = (prev) =>
-      prev.map((n, i) => (i === stepIdx ? (n === noteVal ? 0 : noteVal) : n));
-    if (activeInstrument === "celesta") setCelestaTrack(updater);
-    else if (activeInstrument === "harp") setHarpTrack(updater);
-    else if (activeInstrument === "cello") setCelloTrack(updater);
-    else if (activeInstrument === "flute") setFluteTrack(updater);
-    else setDrumTrack(updater);
-  };
-
-  const handleSubmit = async () => {
-    if (!canSubmit) return;
-    setIsSubmitting(true);
-    setSubmitError("");
-    try {
-      await onGiftCreated({
-      snowglobe: {
-        sculpture_id: "cottage",
-        voxels,
-        base_material: baseMaterial,
-        glitter_color: glitterColor,
-        custom_craft_title: teaserTag,
-        engraving_text: engravingText,
-      },
-      packaging: {
-        box_shape: boxShape,
-        paper_pattern: "nordic_knit",
-        ribbon_color: "#fbbf24",
-        wax_seal_stamp: waxSeal,
-      },
-      melody: {
-        tempo_bpm: tempoBpm,
-        celesta_track: celestaTrack,
-        harp_track: harpTrack,
-        cello_track: celloTrack,
-        flute_track: fluteTrack,
-        drum_track: drumTrack,
-      },
-      card: {
-        teaser_tag: teaserTag,
-        secret_wish: secretWish,
-        author_display_name: authorName,
-        city,
-        totem_pet: totemPet,
-        contact_handle: effectiveContact,
-      },
-      });
-      onClose();
-    } catch (err) {
-      setSubmitError(err?.message || "Не удалось повесить шар. Попробуйте ещё раз.");
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  const subdominantIdx = (tonicSectorIdx + 11) % 12;
-  const dominantIdx = (tonicSectorIdx + 1) % 12;
-
-  return (
-    <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-xl flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
-      <div className="w-full max-w-5xl bg-[#091224] border border-amber-400/45 rounded-3xl shadow-2xl overflow-hidden my-auto max-h-[94vh] flex flex-col">
-        {/* Шапка Мастерской */}
-        <div className="flex items-center justify-between px-4 py-3 bg-slate-950/90 border-b border-slate-800">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="text-lg">🤲</span>
-            <h2 className="font-serif text-base sm:text-xl font-bold text-amber-50 truncate">
-              Мастерская Ручного Творчества • World Fir Gifts
-            </h2>
-            <span
-              className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border whitespace-nowrap ${
-                voxelSafety.isSafe && textSafety.isSafe
-                  ? "bg-emerald-950/90 border-emerald-400/40 text-emerald-300"
-                  : "bg-rose-950/90 border-rose-400/50 text-rose-300"
-              }`}
-            >
-              🛡️ Фильтр 18+ {voxelSafety.isSafe && textSafety.isSafe ? "ОК" : "БЛОК"}
-            </span>
-            <span className="px-2 py-0.5 rounded-lg bg-amber-500/20 border border-amber-400/40 text-amber-300 text-[10px] font-mono whitespace-nowrap">
-              ✨ Свет: {liveScore.total}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              musicBoxSynth.stop();
-              onClose();
-            }}
-            className="w-8 h-8 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300"
-          >
-            ✕
-          </button>
-        </div>
-
-        {/* Вкладки */}
-        <div className="grid grid-cols-3 bg-slate-950/60 border-b border-slate-800 text-xs font-bold">
-          {[
-            { idx: 0, label: "1. 🧊 3D-Воксели Шара" },
-            { idx: 1, label: "2. 🥁 Студия, Круг 5/4 & ИИ" },
-            { idx: 2, label: "3. 📜 Свиток Души" },
-          ].map((t) => (
-            <button
-              key={t.idx}
-              type="button"
-              onClick={() => setStepTab(t.idx)}
-              className={`py-2.5 px-2 border-b-2 transition whitespace-nowrap truncate ${
-                stepTab === t.idx
-                  ? "border-amber-400 text-amber-300 bg-amber-500/10"
-                  : "border-transparent text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
-
-        {/* Тело вкладки */}
-        <div className="p-4 sm:p-5 overflow-y-auto space-y-4 flex-1">
-          {stepTab === 0 && (
-            <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
-              <div className="md:col-span-5 flex flex-col items-center bg-slate-950/70 border border-slate-800 rounded-2xl p-4 space-y-3">
-                <VoxelSnowglobe3DViewer
-                  voxels={voxels}
-                  baseMaterial={baseMaterial}
-                  glitterColor={glitterColor}
-                  engravingText={engravingText}
-                  size="lg"
-                />
-                <div className="w-full space-y-2">
-                  <label className="text-[11px] text-slate-400 block">
-                    Гравировка на подиуме шара:
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={44}
-                    value={engravingText}
-                    onChange={(e) => setEngravingText(e.target.value)}
-                    className="w-full px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-amber-100"
-                  />
-                </div>
-              </div>
-
-              <div className="md:col-span-7 space-y-3">
-                <div className="flex flex-wrap gap-1.5">
-                  {VOXEL_BLUEPRINTS.map((bp) => (
-                    <button
-                      key={bp.id}
-                      type="button"
-                      onClick={() => setVoxels([...bp.blocks])}
-                      className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-amber-200 border border-amber-400/25"
-                    >
-                      {bp.title}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-xs text-slate-400">
-                    Слой высоты Y ({activeLayerY + 1}/8):
-                  </span>
-                  {[0, 1, 2, 3, 4, 5, 6, 7].map((ly) => (
-                    <button
-                      key={ly}
-                      type="button"
-                      onClick={() => setActiveLayerY(ly)}
-                      className={`w-7 h-7 rounded-lg text-xs font-bold ${
-                        activeLayerY === ly
-                          ? "bg-amber-400 text-slate-950"
-                          : "bg-slate-800 text-slate-300"
-                      }`}
-                    >
-                      {ly + 1}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {VOXEL_PALETTE.map((c) => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => setSelectedColor(c.hex)}
-                      style={{ backgroundColor: c.hex }}
-                      className={`w-6 h-6 rounded-full border-2 ${
-                        selectedColor === c.hex
-                          ? "border-white scale-110"
-                          : "border-slate-700"
-                      }`}
-                      title={c.name}
-                    />
-                  ))}
-                </div>
-
-                <div className="grid grid-cols-8 gap-1.5 bg-slate-950 p-3 rounded-2xl border border-slate-800 max-w-[290px]">
-                  {Array.from({ length: 64 }).map((_, idx) => {
-                    const vx = idx % 8;
-                    const vz = Math.floor(idx / 8);
-                    const existing = voxels.find(
-                      (b) => b.x === vx && b.y === activeLayerY && b.z === vz
-                    );
-                    return (
-                      <button
-                        key={idx}
-                        type="button"
-                        onClick={() => {
-                          if (existing) {
-                            setVoxels((prev) =>
-                              prev.filter(
-                                (b) =>
-                                  !(
-                                    b.x === vx &&
-                                    b.y === activeLayerY &&
-                                    b.z === vz
-                                  )
-                              )
-                            );
-                          } else {
-                            setVoxels((prev) => [
-                              ...prev,
-                              {
-                                x: vx,
-                                y: activeLayerY,
-                                z: vz,
-                                color: selectedColor,
-                              },
-                            ]);
-                          }
-                        }}
-                        style={{
-                          backgroundColor: existing ? existing.color : undefined,
-                        }}
-                        className={`w-7 h-7 rounded-md border transition ${
-                          existing
-                            ? "border-white"
-                            : "bg-slate-900 border-slate-800 hover:border-amber-400/50"
-                        }`}
-                      />
-                    );
-                  })}
-                </div>
-
-                {!voxelSafety.isSafe && (
-                  <div className="p-3 rounded-xl bg-rose-950/80 border border-rose-400/50 text-xs text-rose-200">
-                    ⚠️ {voxelSafety.reason}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {stepTab === 1 && (
-            <div className="space-y-4">
-              {/* ИИ-Генератор 5 дорожек */}
-              <div className="p-3 rounded-2xl bg-gradient-to-r from-indigo-950/80 via-slate-900 to-amber-950/60 border border-amber-400/35 flex flex-col sm:flex-row gap-2">
-                <input
-                  type="text"
-                  value={aiMoodPrompt}
-                  onChange={(e) => setAiMoodPrompt(e.target.value)}
-                  placeholder="Настроение мелодии для ИИ..."
-                  className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
-                />
-                <button
-                  type="button"
-                  onClick={handleAiGenerateSymphony}
-                  className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs whitespace-nowrap"
-                >
-                  ✨ Сгенерировать мелодию нейросетью
-                </button>
-              </div>
-
-              {/* 8 Музыкальных Мотивов и Ладов */}
-              <div>
-                <div className="text-[11px] uppercase tracking-wider text-slate-400 mb-1.5">
-                  Музыкальный лад и мотив (8 строев):
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  {SCALE_MODES.map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => handleScaleChange(m.id)}
-                      className={`p-2 rounded-xl border text-left transition ${
-                        scaleId === m.id
-                          ? "border-amber-400 bg-amber-500/15 text-white"
-                          : "border-slate-800 bg-slate-950/60 text-slate-300 hover:border-slate-700"
-                      }`}
-                    >
-                      <div className="text-xs font-bold truncate">{m.title}</div>
-                      <div className="text-[10px] text-amber-300/80 truncate">
-                        {m.badge}
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Интерактивный Квинто-Квартовый Круг */}
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center bg-slate-950/75 border border-slate-800 rounded-2xl p-3.5">
-                <div className="md:col-span-5 flex flex-col items-center">
-                  <svg viewBox="0 0 240 240" className="w-52 h-52">
-                    {CIRCLE_OF_FIFTHS_SECTORS.map((sec, idx) => {
-                      const angle = (idx * 30 - 90) * (Math.PI / 180);
-                      const xMaj = 120 + Math.cos(angle) * 88;
-                      const yMaj = 120 + Math.sin(angle) * 88;
-                      const xMin = 120 + Math.cos(angle) * 52;
-                      const yMin = 120 + Math.sin(angle) * 52;
-                      const isTonic = idx === tonicSectorIdx;
-                      const isSub = idx === subdominantIdx;
-                      const isDom = idx === dominantIdx;
-                      const fillMaj = isTonic
-                        ? "#f59e0b"
-                        : isSub
-                        ? "#10b981"
-                        : isDom
-                        ? "#f43f5e"
-                        : "#1e293b";
-
-                      return (
-                        <g key={sec.major}>
-                          <circle
-                            cx={xMaj}
-                            cy={yMaj}
-                            r="18"
-                            fill={fillMaj}
-                            stroke="#475569"
-                            strokeWidth="1.4"
-                            className="cursor-pointer hover:opacity-90"
-                            onClick={() =>
-                              handleSelectCircleSector(idx, "major")
-                            }
-                          />
-                          <text
-                            x={xMaj}
-                            y={yMaj + 4}
-                            textAnchor="middle"
-                            fill={isTonic ? "#0f172a" : "#f8fafc"}
-                            fontSize="11"
-                            fontWeight="bold"
-                            className="pointer-events-none"
-                          >
-                            {sec.major}
-                          </text>
-                          <circle
-                            cx={xMin}
-                            cy={yMin}
-                            r="13"
-                            fill={isTonic ? "#7c3aed" : "#0f172a"}
-                            stroke="#334155"
-                            strokeWidth="1"
-                            className="cursor-pointer hover:opacity-90"
-                            onClick={() =>
-                              handleSelectCircleSector(idx, "minor")
-                            }
-                          />
-                          <text
-                            x={xMin}
-                            y={yMin + 3}
-                            textAnchor="middle"
-                            fill="#cbd5e1"
-                            fontSize="9"
-                            className="pointer-events-none"
-                          >
-                            {sec.minor}
-                          </text>
-                        </g>
-                      );
-                    })}
-                    <circle
-                      cx="120"
-                      cy="120"
-                      r="24"
-                      fill="#090d16"
-                      stroke="#f59e0b"
-                      strokeWidth="1"
-                    />
-                    <text
-                      x="120"
-                      y="123"
-                      textAnchor="middle"
-                      fill="#fde047"
-                      fontSize="9"
-                      fontWeight="bold"
-                    >
-                      КРУГ 5/4
-                    </text>
-                  </svg>
-                </div>
-
-                <div className="md:col-span-7 space-y-2.5">
-                  <div className="text-xs font-bold text-amber-300">
-                    🧭 Квинто-квартовый компас аккордов (Smart Chords)
-                  </div>
-                  <p className="text-[11px] text-slate-300 leading-relaxed">
-                    Золотой сектор — <strong className="text-amber-300">Тоника (I)</strong>, против часовой — <strong className="text-emerald-400">Субдоминанта (IV)</strong>, по часовой — <strong className="text-rose-400">Доминанта (V)</strong>, внутри — <strong className="text-purple-300">Параллельный минор (vi)</strong>.
-                  </p>
-                  <div className="grid grid-cols-4 gap-2">
-                    {barSlots.map((slot, bIdx) => (
-                      <button
-                        key={bIdx}
-                        type="button"
-                        onClick={() => setActiveBarIdx(bIdx)}
-                        className={`p-2 rounded-xl border text-center ${
-                          activeBarIdx === bIdx
-                            ? "border-amber-400 bg-amber-500/20 text-white"
-                            : "border-slate-800 bg-slate-900 text-slate-300"
-                        }`}
-                      >
-                        <div className="text-[10px] text-slate-400">
-                          Такт {bIdx + 1}
-                        </div>
-                        <div className="text-sm font-mono font-bold text-amber-300">
-                          {slot.label}
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {GUIDED_CIRCLE_PROGRESSIONS.map((prog) => (
-                      <button
-                        key={prog.id}
-                        type="button"
-                        onClick={() => {
-                          const next = prog.steps.map((s) => ({
-                            sectorIdx: s.sectorIdx,
-                            ring: s.ring,
-                            label:
-                              s.ring === "minor"
-                                ? CIRCLE_OF_FIFTHS_SECTORS[s.sectorIdx].minor
-                                : CIRCLE_OF_FIFTHS_SECTORS[s.sectorIdx].major,
-                          }));
-                          setBarSlots(next);
-                          const built = build16StepTracksFrom4Bars(
-                            next,
-                            drumTrack
-                          );
-                          setCelestaTrack(built.celesta);
-                          setHarpTrack(built.harp);
-                          setCelloTrack(built.cello);
-                          setFluteTrack(built.flute);
-                          musicBoxSynth.playMelody(
-                            tempoBpm,
-                            built.celesta,
-                            built.harp,
-                            built.cello,
-                            built.flute,
-                            drumTrack
-                          );
-                        }}
-                        className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-amber-200 border border-amber-400/25"
-                      >
-                        {prog.title}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              {/* Переключатель 5 дорожек оркестра и барабанов */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap gap-1.5">
-                  {ORCHESTRA_INSTRUMENTS.map((inst) => (
-                    <button
-                      key={inst.id}
-                      type="button"
-                      onClick={() => setActiveInstrument(inst.id)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition whitespace-nowrap ${
-                        activeInstrument === inst.id
-                          ? inst.colorClass
-                          : "bg-slate-800 text-slate-300 hover:bg-slate-700"
-                      }`}
-                    >
-                      {inst.title}
-                    </button>
-                  ))}
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    musicBoxSynth.toggleMelody(
-                      "workshop-preview",
-                      tempoBpm,
-                      celestaTrack,
-                      harpTrack,
-                      celloTrack,
-                      fluteTrack,
-                      drumTrack
-                    )
-                  }
-                  className="px-4 py-1.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold text-xs whitespace-nowrap"
-                >
-                  ▶ Прослушать 5 дорожек
-                </button>
-              </div>
-
-              {activeInstrument === "drums" && (
-                <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                  <span className="text-slate-400">Ритмы барабанов:</span>
-                  {DRUM_GROOVE_PRESETS.map((gr) => (
-                    <button
-                      key={gr.id}
-                      type="button"
-                      onClick={() => {
-                        setDrumTrack([...gr.pattern]);
-                        musicBoxSynth.playMelody(
-                          tempoBpm,
-                          celestaTrack,
-                          harpTrack,
-                          celloTrack,
-                          fluteTrack,
-                          gr.pattern
-                        );
-                      }}
-                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-purple-200 border border-purple-400/30 whitespace-nowrap"
-                    >
-                      {gr.title}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {/* 16-шаговая сетка секвенсора */}
-              <div className="overflow-x-auto bg-slate-950 border border-slate-800 rounded-2xl p-2.5">
-                <div className="min-w-[540px] space-y-1">
-                  {(activeInstrument === "drums"
-                    ? DRUM_INSTRUMENTS
-                    : NOTE_META.slice(0, 12)
-                  ).map((row) => (
-                    <div
-                      key={row.index}
-                      className="grid grid-cols-[90px_repeat(16,minmax(0,1fr))] gap-1 items-center"
-                    >
-                      <div className="text-[10px] font-mono text-slate-400 truncate text-right pr-1.5">
-                        {row.label}
-                      </div>
-                      {Array.from({ length: 16 }).map((_, sIdx) => {
-                        const isSelected = activeTrackArr[sIdx] === row.index;
-                        return (
-                          <button
-                            key={sIdx}
-                            type="button"
-                            onClick={() => setActiveTrackStep(sIdx, row.index)}
-                            className={`h-5 rounded border transition ${
-                              isSelected
-                                ? "bg-amber-400 border-amber-200"
-                                : sIdx % 4 === 0
-                                ? "bg-slate-900 border-slate-700"
-                                : "bg-slate-900/50 border-slate-800"
-                            }`}
-                          />
-                        );
-                      })}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {stepTab === 2 && (
-            <div className="space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="text-xs text-slate-400 block mb-1">
-                    Название шара (на бирке):
-                  </label>
-                  <input
-                    type="text"
-                    value={teaserTag}
-                    onChange={(e) => setTeaserTag(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs text-slate-400 block mb-1">
-                    Ваше имя или никнейм:
-                  </label>
-                  <input
-                    type="text"
-                    value={authorName}
-                    onChange={(e) => setAuthorName(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs text-slate-400 block mb-1">
-                    Ваш город:
-                  </label>
-                  <input
-                    type="text"
-                    value={city}
-                    onChange={(e) => setCity(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs text-slate-400 block mb-1">
-                    Контакт для обмена (только по двойному согласию):
-                  </label>
-                  <input
-                    type="text"
-                    value={contactHandle}
-                    onChange={(e) => setContactHandle(e.target.value)}
-                    placeholder="@nickname, телефон или e-mail"
-                    maxLength={120}
-                    autoComplete="off"
-                    className={`w-full px-3 py-2 rounded-xl bg-slate-950 border text-xs text-white ${
-                      contactIsValid ? "border-slate-700" : "border-amber-500/70"
-                    }`}
-                  />
-                  {!contactIsValid && (
-                    <p className="mt-1 text-[11px] text-amber-300/90">
-                      Укажите контакт — без него партнёр по Кольцу не сможет с вами связаться.
-                    </p>
-                  )}
-                </div>
-              </div>
-
-              <div>
-                <label className="text-xs text-slate-400 block mb-1">
-                  Тайное пожелание внутри свитка (откроется получателю в Новогоднюю ночь):
-                </label>
-                <textarea
-                  rows={4}
-                  value={secretWish}
-                  onChange={(e) => setSecretWish(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
-                />
-              </div>
-
-              {!textSafety.isSafe && (
-                <div className="p-3 rounded-xl bg-rose-950/80 border border-rose-400/50 text-xs text-rose-200">
-                  ⚠️ Поле «{textSafety.field}» отклонено фильтром безопасности:{" "}
-                  {textSafety.reason}
-                </div>
-              )}
-
-              {submitError && (
-                <div role="alert" className="p-3 rounded-xl bg-rose-950/80 border border-rose-400/50 text-xs text-rose-200">
-                  ⚠️ {submitError}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Нижняя панель */}
-        <div className="px-4 py-3 bg-slate-950 border-t border-slate-800 flex items-center justify-between gap-2">
-          <div className="text-xs text-slate-400">
-            Эшелон вашего дара:{" "}
-            <span className="text-amber-300 font-bold">
-              {liveScore.echelon.label}
-            </span>
-            {limitReached && (
-              <span className="block mt-0.5 text-[11px] text-rose-300">
-                На Ёлке уже {maxGifts} ваших шара — это максимум для одного мастера.
-              </span>
-            )}
-            {!limitReached && remainingGifts != null && (
-              <span className="block mt-0.5 text-[11px] text-slate-400">
-                Можно повесить ещё: {remainingGifts} из {maxGifts}
-              </span>
-            )}
-            {!contactIsValid && (
-              <button
-                type="button"
-                onClick={() => setStepTab(2)}
-                className="block mt-0.5 text-[11px] text-amber-300/90 underline underline-offset-2"
-              >
-                Добавьте контакт на шаге «Свиток Души»
-              </button>
-            )}
-          </div>
-          <div className="flex flex-col sm:flex-row gap-2">
-            {restoredProgress && (
-              <span className="text-xs text-emerald-400/80 flex items-center gap-1">
-                <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 24 24">
-                  <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/>
-                </svg>
-                Прогресс восстановлен
-              </span>
-            )}
-            <button
-              type="button"
-              disabled={!canSubmit}
-              onClick={handleSubmit}
-              className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-400 to-yellow-500 disabled:opacity-40 text-slate-950 font-bold text-xs sm:text-sm shadow-lg flex-1"
-            >
-              {isSubmitting ? "Вешаем шар…" : "🎄 Повесить хрустальный шар на Всемирную ёлку"}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                clearDraft();
-                musicBoxSynth.stop();
-                onClose();
-              }}
-              className="px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs sm:text-sm shadow-lg"
-            >
-              Отмена
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
 
 // ============================================================================
 // 5. МОДАЛЬНОЕ ОКНО КОЛЬЦА ЧУДЕС И ПАСПОРТА NFT-РЕЛИКВИИ
@@ -3293,16 +437,17 @@ function MiracleRingModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-xl flex items-center justify-center p-3">
-      <div className="max-w-lg w-full bg-[#091224] border border-amber-400/50 rounded-3xl p-5 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto">
-        <div className="flex items-center justify-between">
+    <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-xl flex items-end sm:items-center justify-center sm:p-3" role="dialog" aria-modal="true" aria-label="Кольцо Чудес">
+      <div className="max-w-lg w-full bg-[#091224] border border-amber-400/50 rounded-t-3xl sm:rounded-3xl p-5 space-y-4 shadow-2xl wfg-mh-92 overflow-y-auto wfg-safe-b">
+        <div className="wfg-sticky-head flex items-center justify-between">
           <div className="text-xs uppercase tracking-wider text-amber-400 font-bold">
-            🦉 Стратифицированное Кольцо Чудес 2026
+            🦉 Кольцо Чудес {SEASON_YEAR}
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="w-8 h-8 rounded-xl bg-slate-800 text-slate-300"
+            aria-label="Закрыть"
+            className="w-10 h-10 rounded-xl bg-slate-800 text-slate-200 text-lg"
           >
             ✕
           </button>
@@ -3330,7 +475,7 @@ function MiracleRingModal({
                 onClick={() => onOpenNftPassport?.(myGift, null)}
                 className="py-2.5 px-3 rounded-xl bg-sky-500/20 border border-sky-400/50 text-sky-200 font-bold text-xs"
               >
-                💎 NFT-Паспорт моего шара
+                📜 Паспорт моего шара
               </button>
             )}
           </div>
@@ -3404,7 +549,7 @@ function MiracleRingModal({
                   }
                   className="py-2.5 px-3 rounded-xl bg-sky-500/20 border border-sky-400/50 text-sky-200 font-bold text-xs"
                 >
-                  💎 NFT-Паспорт
+                  📜 Паспорт шара
                 </button>
               </div>
             </div>
@@ -3457,7 +602,7 @@ function MiracleRingModal({
               onClick={() => onOpenNftPassport?.(myGift, "Санкт-Петербург")}
               className="py-2.5 px-3 rounded-xl bg-sky-500/20 border border-sky-400/50 text-sky-200 font-bold text-xs"
             >
-              💎 NFT-Паспорт
+              📜 Паспорт шара
             </button>
           </div>
         )}
@@ -3473,21 +618,230 @@ function MiracleRingModal({
   );
 }
 
+function InviteSheet({ gift, isOwn, onClose }) {
+  const [copied, setCopied] = useState(false);
+  const [tab, setTab] = useState(gift?.offline ? "link" : "story");
+  const [storyBusy, setStoryBusy] = useState(false);
+  const [storyNote, setStoryNote] = useState("");
+  if (!gift) return null;
+  const url = giftShareUrl(gift);
+  const text = isOwn ? INVITE_TEXT : `Посмотри шар «${gift.card_preview?.teaser_tag || ""}» на Всемирной ёлке 🎄`;
+  const enc = encodeURIComponent;
+  const storyUrl = `/api/share/story/${encodeURIComponent(gift.id)}.png?v=${gift.candles_count || 0}&own=${isOwn ? 1 : 0}`;
+  const canNativeShare = typeof navigator !== "undefined" && Boolean(navigator.share);
+
+  const copyText = async (value) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const copy = async () => {
+    if (await copyText(`${text} ${url}`)) {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    }
+  };
+  const nativeShare = () => navigator.share({ title: text, text, url }).catch(() => {});
+
+  // MAX пока не принимает ссылки «поделиться» из браузера: системное меню
+  // телефона (там есть MAX), а на компьютере — копируем текст и открываем веб-версию.
+  const shareToMax = async () => {
+    if (canNativeShare) return nativeShare();
+    await copyText(`${text} ${url}`);
+    setCopied(true);
+    window.open("https://web.max.ru/", "_blank", "noopener");
+  };
+
+  const links = [
+    { id: "tg", label: "Telegram", color: "#38bdf8", href: `https://t.me/share/url?url=${enc(url)}&text=${enc(text)}` },
+    { id: "max", label: "MAX", color: "#818cf8", onClick: shareToMax },
+    { id: "vk", label: "ВКонтакте", color: "#60a5fa", href: `https://vk.com/share.php?url=${enc(url)}&title=${enc(text)}` },
+    { id: "wa", label: "WhatsApp", color: "#4ade80", href: `https://wa.me/?text=${enc(`${text} ${url}`)}` },
+    { id: "ok", label: "Одноклассники", color: "#fb923c", href: `https://connect.ok.ru/offer?url=${enc(url)}&title=${enc(text)}` },
+    { id: "viber", label: "Viber", color: "#c084fc", href: `viber://forward?text=${enc(`${text} ${url}`)}` },
+  ];
+
+  const postStory = async () => {
+    setStoryBusy(true);
+    setStoryNote("");
+    try {
+      const res = await fetch(storyUrl);
+      if (!res.ok) throw new Error("no image");
+      const blob = await res.blob();
+      const file = new File([blob], "vsemirnaya-elka-story.png", { type: "image/png" });
+      const linkCopied = await copyText(url);
+      if (navigator.canShare?.({ files: [file] })) {
+        // телефон: системное меню — Instagram, ВКонтакте, Telegram, MAX…
+        await navigator.share({ files: [file], title: text, text: `${text} ${url}` });
+        setStoryNote(linkCopied ? "Ссылка уже скопирована — вставьте её в стикер «Ссылка» на сторис." : "Добавьте в сторис стикер «Ссылка» с адресом шара.");
+      } else {
+        const href = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = href;
+        a.download = file.name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(href), 4000);
+        setStoryNote(
+          `Картинка сохранена. Загрузите её в сторис и добавьте стикер «Ссылка»${linkCopied ? " — адрес уже скопирован" : ""}.`
+        );
+      }
+    } catch (err) {
+      if (err?.name !== "AbortError") setStoryNote("Не получилось подготовить картинку — попробуйте ещё раз.");
+    } finally {
+      setStoryBusy(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[58] bg-slate-950/70 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4" role="dialog" aria-modal="true" aria-label="Поделиться">
+      <button type="button" aria-label="Закрыть" onClick={onClose} className="absolute inset-0" />
+      <div className={`${glassPanel} relative w-full max-w-md rounded-t-3xl sm:rounded-3xl p-4 space-y-3 wfg-safe-b wfg-mh-92 overflow-y-auto`}>
+        <div className="flex items-center justify-between">
+          <div className="font-serif text-lg text-amber-50">{isOwn ? "Позовите друзей зажечь свечу" : "Поделиться шаром"}</div>
+          <button type="button" onClick={onClose} aria-label="Закрыть" className="w-10 h-10 rounded-xl bg-white/10 text-slate-200 text-lg">✕</button>
+        </div>
+
+        {!gift.offline && (
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-white/5" role="tablist">
+            {[
+              { id: "story", label: "📲 В сторис" },
+              { id: "link", label: "🔗 Ссылкой" },
+            ].map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={tab === t.id}
+                onClick={() => setTab(t.id)}
+                className={`h-9 rounded-lg text-sm ${tab === t.id ? "bg-white/15 text-white font-semibold" : "text-slate-400"}`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {tab === "story" && !gift.offline ? (
+          <div className="space-y-3">
+            <div className="flex gap-3 items-center">
+              <img src={storyUrl} alt="Картинка для сторис" className="w-28 aspect-[9/16] object-cover rounded-xl border border-white/10 bg-white/5 shrink-0" />
+              <div className="text-xs text-slate-300 space-y-1.5">
+                <div className="text-sm text-amber-100 font-semibold">Вертикальная открытка 9:16</div>
+                <div>Подходит для историй в Instagram, ВКонтакте, Telegram и MAX.</div>
+                <div className="text-slate-400">Добавьте на сторис стикер «Ссылка» — друзья попадут прямо к вашему шару.</div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={postStory}
+              disabled={storyBusy}
+              className="w-full py-3 rounded-xl bg-gradient-to-r from-amber-300 to-pink-300 text-slate-950 font-semibold text-sm disabled:opacity-60"
+            >
+              {storyBusy ? "Готовим картинку…" : canNativeShare ? "Выложить в сторис" : "Скачать картинку для сторис"}
+            </button>
+            {storyNote && <div className="text-xs text-emerald-200">{storyNote}</div>}
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {!gift.offline && (
+              <img
+                src={`/api/share/gift/${encodeURIComponent(gift.id)}.png?v=${gift.candles_count || 0}`}
+                alt="Превью шара для мессенджеров"
+                className="w-full rounded-2xl border border-white/10 aspect-[1200/630] object-cover bg-white/5"
+              />
+            )}
+            <div className="text-xs text-slate-400">Так ссылка будет выглядеть в мессенджере. Каждая свеча поднимает шар выше.</div>
+            <div className="grid grid-cols-3 gap-2">
+              {links.map((l) =>
+                l.href ? (
+                  <a
+                    key={l.id}
+                    href={l.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-center text-xs text-slate-100"
+                    style={{ boxShadow: `inset 0 -2px 0 ${l.color}` }}
+                  >
+                    {l.label}
+                  </a>
+                ) : (
+                  <button
+                    key={l.id}
+                    type="button"
+                    onClick={l.onClick}
+                    className="py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-center text-xs text-slate-100"
+                    style={{ boxShadow: `inset 0 -2px 0 ${l.color}` }}
+                  >
+                    {l.label}
+                  </button>
+                )
+              )}
+            </div>
+            <div className="flex gap-2">
+              <button type="button" onClick={copy} className="flex-1 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-slate-100">
+                {copied ? "✓ Скопировано" : "Скопировать ссылку"}
+              </button>
+              {canNativeShare && (
+                <button type="button" onClick={nativeShare} className="flex-1 py-2.5 rounded-xl bg-amber-300 hover:bg-amber-200 text-slate-950 text-xs font-semibold">
+                  Другое…
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ShareGiftButton({ gift, title }) {
+  const [copied, setCopied] = useState(false);
+  const share = async () => {
+    const url = giftShareUrl(gift);
+    try {
+      if (navigator.share) {
+        await navigator.share({ title, text: "Шар на Всемирной ёлке 🎄", url });
+        return;
+      }
+      await navigator.clipboard.writeText(url);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2200);
+    } catch {
+      /* окно «Поделиться» закрыли — ничего не делаем */
+    }
+  };
+  return (
+    <button
+      type="button"
+      onClick={share}
+      className="w-full py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-100 text-xs font-semibold"
+    >
+      {copied ? "✓ Ссылка скопирована" : "🔗 Поделиться ссылкой на шар"}
+    </button>
+  );
+}
+
 function NftRelicPassportModal({ isOpen, onClose, gift, recipientCity }) {
   if (!isOpen || !gift) return null;
   const nftMeta = buildNftRelicMetadata(gift, recipientCity);
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-xl flex items-center justify-center p-3 overflow-y-auto">
-      <div className="max-w-lg w-full bg-[#091224] border border-sky-400/50 rounded-3xl p-5 space-y-4 shadow-2xl my-auto">
-        <div className="flex items-center justify-between">
+    <div className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-xl flex items-end sm:items-center justify-center sm:p-3" role="dialog" aria-modal="true" aria-label="Паспорт шара">
+      <div className="max-w-lg w-full bg-[#091224] border border-sky-400/50 rounded-t-3xl sm:rounded-3xl p-5 space-y-4 shadow-2xl wfg-mh-92 overflow-y-auto wfg-safe-b">
+        <div className="wfg-sticky-head flex items-center justify-between">
           <span className="text-xs font-mono text-sky-300 font-bold">
-            💎 {nftMeta.token_id} • Soulbound 1/1
+            📜 Паспорт шара · {nftMeta.token_id}
           </span>
           <button
             type="button"
             onClick={onClose}
-            className="w-8 h-8 rounded-xl bg-slate-800 text-slate-300"
+            aria-label="Закрыть"
+            className="w-10 h-10 rounded-xl bg-slate-800 text-slate-200 text-lg"
           >
             ✕
           </button>
@@ -3501,7 +855,7 @@ function NftRelicPassportModal({ isOpen, onClose, gift, recipientCity }) {
         </p>
 
         <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 font-mono text-[10px] text-sky-300 break-all">
-          SHA-256 GENOME: {nftMeta.genome_sha256}
+          Отпечаток (SHA-256): {nftMeta.genome_sha256}
         </div>
 
         <div className="grid grid-cols-2 gap-2">
@@ -3520,6 +874,13 @@ function NftRelicPassportModal({ isOpen, onClose, gift, recipientCity }) {
           ))}
         </div>
 
+        <p className="text-[11px] text-slate-400 leading-snug">
+          Паспорт и 3D-открытка — память о шаре: открытка работает без сайта, её можно переслать
+          или сохранить. В блокчейн шар не выпускается.
+        </p>
+
+        {!gift.offline && <ShareGiftButton gift={gift} title={nftMeta.name} />}
+
         <div className="flex flex-col sm:flex-row gap-2 pt-1">
           <button
             type="button"
@@ -3532,7 +893,7 @@ function NftRelicPassportModal({ isOpen, onClose, gift, recipientCity }) {
             }
             className="flex-1 py-2.5 px-3 rounded-xl bg-gradient-to-r from-amber-400 to-yellow-500 text-slate-950 font-bold text-xs"
           >
-            💎 Скачать Вечную 3D-Капсулу (.HTML)
+            ⬇ 3D-открытка (.html)
           </button>
           <button
             type="button"
@@ -3545,7 +906,7 @@ function NftRelicPassportModal({ isOpen, onClose, gift, recipientCity }) {
             }
             className="py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-sky-300 border border-sky-400/40 font-bold text-xs"
           >
-            📄 JSON (ERC-721 / TON)
+            Метаданные (.json)
           </button>
         </div>
       </div>
@@ -3556,6 +917,14 @@ function NftRelicPassportModal({ isOpen, onClose, gift, recipientCity }) {
 // ============================================================================
 // 5.9. ПРИВЕТСТВИЕ И КРАТКИЙ ГАЙД (показывается при первом визите и по «❓»)
 // ============================================================================
+function WorkshopLoading({ text = "🎄 Открываем мастерскую…" }) {
+  return (
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 backdrop-blur-sm" role="status" aria-live="polite">
+      <div className="px-5 py-3 rounded-2xl bg-[#070d1c]/90 border border-white/10 text-amber-100 text-sm">{text}</div>
+    </div>
+  );
+}
+
 const WELCOME_STEPS = [
   {
     icon: "🧊",
@@ -3575,7 +944,7 @@ const WELCOME_STEPS = [
   {
     icon: "🕯",
     title: "Повесьте шар и зажигайте свечи",
-    text: "Каждая свеча от другого гостя поднимает шар выше по Ёлке. Свою свечу зажечь нельзя — но можно порадовать чужие шары.",
+    text: "Каждый день у вас 3 свечи — по одной на шар. Свеча поднимает шар выше по Ёлке, а шар, собравший больше всех свечей за сутки, становится «Шаром дня». Свечи пополняются в полночь по Москве.",
   },
   {
     icon: "🦉",
@@ -3593,8 +962,18 @@ function WelcomeGuideModal({ isOpen, onClose, onStart, maxGifts = 3 }) {
       aria-modal="true"
       aria-labelledby="wfg-welcome-title"
     >
-      <div className="w-full max-w-lg max-h-[92vh] overflow-y-auto bg-[#091224] border border-amber-400/50 rounded-3xl shadow-2xl p-5 sm:p-6 space-y-4">
-        <div className="text-center space-y-2">
+      <div className="w-full max-w-lg wfg-mh-92 overflow-y-auto bg-[#091224] border border-amber-400/50 rounded-3xl shadow-2xl p-5 space-y-4">
+        <div className="wfg-sticky-head flex justify-end !pb-0 !bg-transparent">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Закрыть"
+            className="w-10 h-10 rounded-xl bg-slate-800/90 text-slate-200 text-lg"
+          >
+            ✕
+          </button>
+        </div>
+        <div className="text-center space-y-2 !mt-0">
           <div className="text-4xl">🎄</div>
           <h2 id="wfg-welcome-title" className="font-serif text-2xl sm:text-3xl font-bold text-amber-50">
             Добро пожаловать к Всемирной ёлке
@@ -3634,7 +1013,7 @@ function WelcomeGuideModal({ isOpen, onClose, onStart, maxGifts = 3 }) {
             пальцами (или Ctrl + колесо) — приблизить, тап по шару — послушать его мелодию.
           </div>
           <div>
-            🤝 <strong>Правила тепла:</strong> до {maxGifts} шаров на мастера, одна свеча от гостя на шар,
+            🤝 <strong>Правила тепла:</strong> до {maxGifts} шаров на мастера, 3 свечи в день (одна на шар),
             без грубостей, рекламы и ссылок — фильтр это проверит.
           </div>
         </div>
@@ -3656,6 +1035,943 @@ function WelcomeGuideModal({ isOpen, onClose, onStart, maxGifts = 3 }) {
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// 5.95. ИНТЕРФЕЙС НОВОГО ОБЛИКА: верхняя панель, меню-шторка, компактная карточка
+// ============================================================================
+
+// Общий счётчик на главном экране: «Сегодня 🕯 N · 🎁 M», тап — неделя / всего
+const PILL_PERIODS = [
+  ["today", "Сегодня"],
+  ["week", "За неделю"],
+  ["total", "Всего"],
+];
+function TodayPill() {
+  const [stats, setStats] = useState(null);
+  const [idx, setIdx] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    const load = () => fetchWorldStats().then((d) => alive && setStats(d)).catch(() => {});
+    load();
+    const t = setInterval(() => document.visibilityState === "visible" && load(), 60000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, []);
+  if (!stats) return null;
+  const [key, label] = PILL_PERIODS[idx];
+  const cur = stats[key] || { candles: 0, gifts: 0 };
+  const fmt = (n) => Number(n || 0).toLocaleString("ru-RU");
+  return (
+    <button
+      type="button"
+      onClick={() => setIdx((i) => (i + 1) % PILL_PERIODS.length)}
+      title="Нажмите, чтобы переключить период"
+      aria-label={`${label}: ${cur.candles} свечей, ${cur.gifts} шаров`}
+      className={`${glassPanel} pointer-events-auto rounded-full px-3 py-1 text-[11px] text-slate-200 whitespace-nowrap tabular-nums`}
+    >
+      <span className="text-slate-400">{label}</span> 🕯 <b className="text-amber-100 font-semibold">{fmt(cur.candles)}</b> · 🎁{" "}
+      <b className="text-amber-100 font-semibold">{fmt(cur.gifts)}</b>
+    </button>
+  );
+}
+
+function NewLookTopBar({ countdownText, isOfflineMode, onOpenRing, onOpenWorkshop, onOpenMenu, onOpenMine }) {
+  return (
+    <div className="fixed top-3 left-3 right-3 z-30 flex items-start justify-between gap-2 pointer-events-none">
+      <div className="flex flex-col items-start gap-1.5 min-w-0">
+      <button
+        type="button"
+        onClick={onOpenRing}
+        className={`${glassPanel} pointer-events-auto rounded-2xl px-3.5 py-2 text-left min-w-0`}
+      >
+        <div className="font-serif text-base sm:text-xl text-amber-50 leading-tight truncate">
+          Всемирная ёлка
+        </div>
+        <div className="text-[11px] text-slate-300 font-mono whitespace-nowrap">
+          {isOfflineMode ? "демо-режим · " : ""}
+          <span className="hidden sm:inline">до Кольца Чудес </span>⏳ {countdownText}
+        </div>
+      </button>
+      <TodayPill />
+      </div>
+      <div className="flex items-center gap-2 pointer-events-auto shrink-0">
+        <button
+          type="button"
+          onClick={onOpenWorkshop}
+          aria-label="Создать шар"
+          className="px-3.5 sm:px-4 py-2.5 rounded-2xl bg-amber-300 hover:bg-amber-200 text-slate-950 font-semibold text-sm shadow-lg transition"
+        >
+          <span className="sm:hidden">＋ Шар</span>
+          <span className="hidden sm:inline">Создать шар</span>
+        </button>
+        <button
+          type="button"
+          onClick={onOpenMine}
+          aria-label="Мои шары"
+          title="Мои шары"
+          className={`${glassPanel} w-11 h-11 rounded-2xl flex items-center justify-center text-lg`}
+        >
+          🎁
+        </button>
+        <button
+          type="button"
+          onClick={onOpenMenu}
+          aria-label="Открыть меню"
+          className={`${glassPanel} w-11 h-11 rounded-2xl flex flex-col items-center justify-center gap-[5px]`}
+        >
+          <span className="block w-5 h-[2px] bg-slate-100 rounded" />
+          <span className="block w-5 h-[2px] bg-slate-100 rounded" />
+          <span className="block w-3.5 h-[2px] bg-slate-100 rounded self-center" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function MenuSection({ title, children }) {
+  return (
+    <div className="space-y-2">
+      <div className="text-[11px] uppercase tracking-[0.14em] text-slate-400">{title}</div>
+      {children}
+    </div>
+  );
+}
+
+function formatResetTime(iso) {
+  const t = Date.parse(iso || "");
+  if (Number.isNaN(t)) return "00:00 МСК";
+  const ms = t - Date.now();
+  if (ms <= 0) return "вот-вот";
+  const h = Math.floor(ms / 3600000);
+  const m = Math.floor((ms % 3600000) / 60000);
+  return h > 0 ? `через ${h} ч ${m} мин` : `через ${m} мин`;
+}
+
+function CandleDaySection({ quota, leaders, cityInfo, onShowGift }) {
+  const limit = quota?.limit || 3;
+  const remaining = quota?.remaining ?? limit;
+  const winner = leaders?.yesterday_winner;
+  const today = leaders?.today || [];
+  return (
+    <div className="space-y-2.5">
+      <div className="rounded-2xl bg-white/5 border border-white/10 p-3">
+        <div className="flex items-center justify-between">
+          <div className="text-sm text-slate-200">Ваши свечи на сегодня</div>
+          <div className="text-base tracking-wide" aria-label={`Осталось ${remaining} из ${limit}`}>
+            {Array.from({ length: limit }).map((_, i) => (
+              <span key={i} className={i < remaining ? "" : "opacity-25 grayscale"}>🕯</span>
+            ))}
+          </div>
+        </div>
+        <div className="mt-1 text-[11px] text-slate-400 leading-snug">
+          Каждый день — {limit} свечи, одна на шар. Пополнятся {formatResetTime(quota?.resetsAt)}.
+          Шар, собравший больше всех свечей за сутки, становится «Шаром дня».
+        </div>
+      </div>
+      {winner && (
+        <button
+          type="button"
+          onClick={() => onShowGift(winner.gift_id)}
+          className="w-full text-left rounded-2xl bg-amber-300/10 border border-amber-300/30 p-3 hover:bg-amber-300/15"
+        >
+          <div className="text-[11px] uppercase tracking-[0.12em] text-amber-200/80">👑 Шар дня (итог вчера)</div>
+          <div className="font-serif text-amber-50 truncate">«{winner.teaser_tag}»</div>
+          <div className="text-[11px] text-slate-400 truncate">
+            {winner.author_display_name} · {winner.city} · 🕯 {winner.candles} за сутки
+          </div>
+        </button>
+      )}
+      {cityInfo?.city && (
+        <button
+          type="button"
+          disabled={!cityInfo.today}
+          onClick={() => cityInfo.today && onShowGift(cityInfo.today.gift_id)}
+          className="w-full text-left rounded-2xl bg-white/5 border border-white/10 p-3 hover:bg-white/10 disabled:hover:bg-white/5"
+        >
+          <div className="text-[11px] uppercase tracking-[0.12em] text-slate-400">🏙 Шар дня · {cityInfo.city}</div>
+          <div className="text-xs text-slate-200 truncate mt-0.5">
+            {cityInfo.today
+              ? `«${cityInfo.today.teaser_tag}» · 🕯 ${cityInfo.today.candles} сегодня`
+              : "Сегодня в вашем городе ещё не зажигали свечей"}
+          </div>
+        </button>
+      )}
+      <div className="space-y-1">
+        <div className="text-[11px] text-slate-400">Гонка сегодня</div>
+        {today.length === 0 ? (
+          <div className="text-xs text-slate-500">Сегодня ещё никто не зажигал свечей — ваша может решить всё.</div>
+        ) : (
+          today.map((e, i) => (
+            <button
+              key={e.gift_id}
+              type="button"
+              onClick={() => onShowGift(e.gift_id)}
+              className="w-full flex items-center gap-2 rounded-xl px-2.5 py-1.5 bg-white/5 hover:bg-white/10 text-left"
+            >
+              <span className="w-5 text-xs text-amber-200">{i === 0 ? "★" : i + 1}</span>
+              <span className="flex-1 min-w-0 truncate text-xs text-slate-200">«{e.teaser_tag}»</span>
+              <span className="text-xs text-slate-400">🕯 {e.candles}</span>
+            </button>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// 5.95. АДВЕНТ-КАЛЕНДАРЬ И АЧИВКИ
+// ============================================================================
+function AdventModal({ today, opened, onOpen, onClose }) {
+  const before = today === 0;
+  const streak = adventStreak(opened, today);
+  const DEC = (d) => `${d} дек`;
+  return (
+    <div className="fixed inset-0 z-[57] bg-slate-950/80 backdrop-blur-md flex items-end sm:items-center justify-center sm:p-4" role="dialog" aria-modal="true" aria-label="Адвент-календарь">
+      <button type="button" aria-label="Закрыть" onClick={onClose} className="absolute inset-0" />
+      <div className={`${glassPanel} relative w-full max-w-3xl wfg-mh-94 overflow-y-auto rounded-t-3xl sm:rounded-3xl p-5 space-y-3 wfg-safe-b`}>
+        <div className="wfg-sticky-head flex items-start justify-between gap-3">
+          <div>
+            <div className="font-serif text-xl text-amber-50">Адвент-календарь</div>
+            <div className="text-xs text-slate-400">
+              {before
+                ? `Первое окошко откроется 1 декабря — через ${daysUntilAdvent()} дн. Каждый день — новый подарок для мастерской.`
+                : today > 31
+                ? "Календарь этого года завершён. С Новым годом!"
+                : `Сегодня ${today} декабря. Открыто ${opened.size} из 31${streak > 1 ? ` · серия ${streak} дн. подряд 🔥` : ""}`}
+            </div>
+          </div>
+          <button type="button" onClick={onClose} aria-label="Закрыть" className="w-10 h-10 shrink-0 rounded-xl bg-white/10 text-slate-200 text-lg">✕</button>
+        </div>
+        <div className="grid grid-cols-4 sm:grid-cols-7 gap-2">
+          {ADVENT_DAYS.map((d) => {
+            const isOpen = opened.has(d.day) && d.day <= today;
+            const canOpen = !isOpen && d.day <= today && today <= 31;
+            const isToday = d.day === today;
+            return (
+              <button
+                key={d.day}
+                type="button"
+                disabled={!canOpen}
+                onClick={() => onOpen(d)}
+                title={isOpen ? d.title : canOpen ? "Открыть окошко" : `Откроется ${d.day} декабря`}
+                className={`relative aspect-square rounded-2xl border p-1.5 flex flex-col items-center justify-center text-center transition ${
+                  isOpen
+                    ? "bg-amber-300/10 border-amber-300/30"
+                    : canOpen
+                    ? "bg-gradient-to-br from-rose-500/40 to-amber-400/40 border-amber-200/60 animate-pulse hover:scale-105"
+                    : "bg-white/[0.03] border-white/10"
+                } ${isToday ? "ring-2 ring-amber-300" : ""}`}
+              >
+                <span className="absolute top-1 left-1.5 text-[10px] text-slate-400">{d.day}</span>
+                {isOpen ? (
+                  <>
+                    <span className="text-2xl leading-none">{d.icon}</span>
+                    <span className="mt-1 text-[9px] leading-tight text-amber-100 line-clamp-2">{d.title}</span>
+                  </>
+                ) : canOpen ? (
+                  <span className="text-2xl">🎁</span>
+                ) : (
+                  <span className="text-lg text-slate-600">🔒</span>
+                )}
+                {!isOpen && !canOpen && <span className="mt-1 text-[9px] text-slate-600">{DEC(d.day)}</span>}
+              </button>
+            );
+          })}
+        </div>
+        <div className="text-[11px] text-slate-500">
+          Пропустили день — не страшно: прошедшие окошки можно открыть позже. Фигурки, цвета и звуки появятся в мастерской, погода
+          и гирлянда — в меню Ёлки.
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Значок «Поделиться»: три связанные точки — привычный по Android и мессенджерам
+function ShareIcon({ className = "w-5 h-5" }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+      <circle cx="18" cy="5" r="2.6" fill="currentColor" stroke="none" />
+      <circle cx="6" cy="12" r="2.6" fill="currentColor" stroke="none" />
+      <circle cx="18" cy="19" r="2.6" fill="currentColor" stroke="none" />
+      <path d="M8.3 10.8 15.7 6.4M8.3 13.2l7.4 4.4" />
+    </svg>
+  );
+}
+
+// Миниатюра фигурки: изометрия вокселей на маленьком canvas (без WebGL)
+function VoxelThumb({ voxels, size = 56 }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    const c = ref.current;
+    if (!c) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    c.width = size * dpr;
+    c.height = size * dpr;
+    const g = c.getContext("2d");
+    g.scale(dpr, dpr);
+    g.clearRect(0, 0, size, size);
+    const grad = g.createRadialGradient(size / 2, size / 2, 2, size / 2, size / 2, size / 2);
+    grad.addColorStop(0, "rgba(186,230,253,0.18)");
+    grad.addColorStop(1, "rgba(186,230,253,0.04)");
+    g.fillStyle = grad;
+    g.beginPath();
+    g.arc(size / 2, size / 2, size / 2 - 1, 0, Math.PI * 2);
+    g.fill();
+    const list = (voxels || []).slice(0, 512);
+    const s = size / 22;
+    const h = s * 1.15;
+    const ox = size / 2;
+    const oy = size * 0.72;
+    const P = (x, y, z) => [ox + (x - z) * s, oy + (x + z) * s * 0.5 - y * h - 8 * s * 0.5];
+    const shade = (hex, k) => {
+      const m = /^#?([0-9a-f]{6})$/i.exec(hex || "");
+      const n = m ? parseInt(m[1], 16) : 0xfbbf24;
+      const r = Math.min(255, ((n >> 16) & 255) * k) | 0;
+      const gg = Math.min(255, ((n >> 8) & 255) * k) | 0;
+      const b = Math.min(255, (n & 255) * k) | 0;
+      return `rgb(${r},${gg},${b})`;
+    };
+    const poly = (pts, fill) => {
+      g.fillStyle = fill;
+      g.beginPath();
+      pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
+      g.closePath();
+      g.fill();
+    };
+    [...list]
+      .sort((a, b) => a.x + a.z - (b.x + b.z) || a.y - b.y)
+      .forEach((v) => {
+        const x = v.x - 3.5;
+        const y = v.y;
+        const z = v.z - 3.5;
+        poly([P(x, y + 1, z), P(x + 1, y + 1, z), P(x + 1, y + 1, z + 1), P(x, y + 1, z + 1)], shade(v.color, 1.08));
+        poly([P(x, y + 1, z + 1), P(x + 1, y + 1, z + 1), P(x + 1, y, z + 1), P(x, y, z + 1)], shade(v.color, 0.7));
+        poly([P(x + 1, y + 1, z), P(x + 1, y + 1, z + 1), P(x + 1, y, z + 1), P(x + 1, y, z)], shade(v.color, 0.88));
+      });
+  }, [voxels, size]);
+  return <canvas ref={ref} style={{ width: size, height: size }} className="shrink-0 rounded-full" aria-hidden="true" />;
+}
+
+function dayLabel(day, today) {
+  if (!day) return "";
+  if (day === today) return "сегодня";
+  const d = new Date(`${day}T12:00:00Z`);
+  const t = new Date(`${today}T12:00:00Z`);
+  const diff = Math.round((t - d) / 86400000);
+  if (diff === 1) return "вчера";
+  return d.toLocaleDateString("ru-RU", { day: "numeric", month: "long" });
+}
+
+function DeleteMyDataBlock() {
+  const [stage, setStage] = useState("idle"); // idle | confirm | busy | done | error
+  const run = async () => {
+    setStage("busy");
+    try {
+      await deleteMyData();
+      try {
+        for (const k of Object.keys(localStorage)) if (k.startsWith("wfg")) localStorage.removeItem(k);
+      } catch { /* хранилище недоступно */ }
+      setStage("done");
+      setTimeout(() => window.location.reload(), 1600);
+    } catch {
+      setStage("error");
+    }
+  };
+  if (stage === "done") return <div className="text-[12px] text-emerald-300 text-center py-2">Данные удалены. Ёлка перезагружается…</div>;
+  return (
+    <div className="pt-3 mt-2 border-t border-white/10 text-center space-y-2">
+      {stage === "idle" || stage === "error" ? (
+        <>
+          <button type="button" onClick={() => setStage("confirm")} className="text-[12px] text-slate-400 underline underline-offset-2 hover:text-rose-300">
+            Удалить мои данные
+          </button>
+          {stage === "error" && <div className="text-[11px] text-rose-300">Не получилось — попробуйте ещё раз.</div>}
+          <div className="text-[10px] text-slate-500">
+            <a href="/legal" target="_blank" rel="noopener" className="underline">Документы и персональные данные</a>
+          </div>
+        </>
+      ) : (
+        <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-400/40 space-y-2">
+          <div className="text-[12px] text-rose-100">
+            Удалим все ваши шары, имя, город, контакт, свечи и подписки. Это нельзя отменить, а в Кольце Чудес вы участвовать не будете.
+          </div>
+          <div className="flex gap-2 justify-center">
+            <button type="button" onClick={() => setStage("idle")} className="px-4 py-2 rounded-lg bg-white/10 text-xs text-slate-200">Отмена</button>
+            <button type="button" disabled={stage === "busy"} onClick={run} className="px-4 py-2 rounded-lg bg-rose-400 text-slate-950 text-xs font-semibold disabled:opacity-50">
+              {stage === "busy" ? "Удаляем…" : "Удалить навсегда"}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function WorldStatsBar() {
+  const [stats, setStats] = useState(null);
+  const [period, setPeriod] = useState("today");
+  useEffect(() => {
+    let alive = true;
+    fetchWorldStats().then((d) => alive && setStats(d)).catch(() => {});
+    return () => { alive = false; };
+  }, []);
+  if (!stats) return null;
+  const cur = stats[period] || { candles: 0, gifts: 0 };
+  const fmt = (n) => Number(n || 0).toLocaleString("ru-RU");
+  const tabs = [["today", "Сегодня"], ["week", "Неделя"], ["total", "Всего"]];
+  return (
+    <div className="rounded-2xl bg-white/[0.04] border border-white/10 px-3 py-2.5">
+      <div className="flex items-center justify-around text-amber-50">
+        <div className="text-center"><div className="text-lg font-semibold tabular-nums">🕯 {fmt(cur.candles)}</div><div className="text-[10px] text-slate-400">свечей</div></div>
+        <div className="w-px h-8 bg-white/10" />
+        <div className="text-center"><div className="text-lg font-semibold tabular-nums">🎁 {fmt(cur.gifts)}</div><div className="text-[10px] text-slate-400">шаров</div></div>
+      </div>
+      <div className="mt-2 flex gap-1 p-0.5 rounded-xl bg-white/5">
+        {tabs.map(([id, label]) => (
+          <button key={id} type="button" onClick={() => setPeriod(id)} aria-pressed={period === id}
+            className={`flex-1 py-1 rounded-lg text-[11px] ${period === id ? "bg-white/15 text-white font-semibold" : "text-slate-400"}`}>
+            {label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function MyGiftsSheet({ data, loading, error, onRetry, initialTab = "mine", litToday, candlesLeft, onShow, onShare, onEdit, onCreate, onClose }) {
+  const [tab, setTab] = useState(initialTab);
+  const mine = data?.mine || [];
+  const lit = data?.lit || [];
+  const list = tab === "mine" ? mine : lit;
+  const tabBtn = (id, label, n) => (
+    <button
+      type="button"
+      onClick={() => setTab(id)}
+      aria-pressed={tab === id}
+      className={`flex-1 py-2 rounded-xl text-sm ${tab === id ? "bg-white/15 text-white font-semibold" : "text-slate-400"}`}
+    >
+      {label}
+      {n > 0 && <span className="ml-1.5 text-xs opacity-70">{n}</span>}
+    </button>
+  );
+  return (
+    <div className="fixed inset-0 z-[57] bg-slate-950/70 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4" role="dialog" aria-modal="true" aria-label="Мои шары">
+      <button type="button" aria-label="Закрыть фон" onClick={onClose} className="absolute inset-0" />
+      <div className={`${glassPanel} relative w-full max-w-lg wfg-mh-88 flex flex-col rounded-t-3xl sm:rounded-3xl overflow-hidden`}>
+        <div className="p-4 pb-3 border-b border-white/10 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="font-serif text-xl text-amber-50">Мои шары</div>
+            <button type="button" onClick={onClose} aria-label="Закрыть" className="w-10 h-10 rounded-xl bg-white/10 text-slate-200 text-lg">
+              ✕
+            </button>
+          </div>
+          <div className="flex gap-1 p-1 rounded-2xl bg-white/5">
+            {tabBtn("mine", "🎄 Мои", mine.length)}
+            {tabBtn("lit", "🕯 Я зажёг", lit.length)}
+          </div>
+        </div>
+        <div className="p-3 overflow-y-auto flex-1 space-y-2">
+          {loading && !data && <div className="text-sm text-slate-400 p-3">Собираем шары…</div>}
+          {!loading && error && !data && (
+            <div className="text-center p-6 space-y-3">
+              <div className="text-sm text-slate-300">Ёлка не ответила вовремя — так бывает на слабой связи.</div>
+              <button type="button" onClick={onRetry} className="px-5 py-2.5 rounded-xl bg-amber-300 text-slate-950 font-semibold text-sm">
+                Попробовать ещё раз
+              </button>
+            </div>
+          )}
+          {!loading && !(error && !data) && list.length === 0 && (
+            <div className="text-center p-6 space-y-3">
+              <div className="text-4xl">{tab === "mine" ? "🎁" : "🕯"}</div>
+              <div className="text-sm text-slate-300">
+                {tab === "mine"
+                  ? "Вы ещё не повесили ни одного шара."
+                  : "Вы ещё не зажигали свечей. Найдите шар, который тронул, — и поддержите мастера."}
+              </div>
+              {tab === "mine" && (
+                <button type="button" onClick={onCreate} className="px-5 py-2.5 rounded-xl bg-amber-300 text-slate-950 font-semibold text-sm">
+                  Создать шар
+                </button>
+              )}
+            </div>
+          )}
+          {list.map((g) => {
+            const card = g.card_preview || {};
+            return (
+              <div key={g.id} className="flex items-center gap-3 rounded-2xl bg-white/5 border border-white/10 p-2.5">
+                <button type="button" onClick={() => onShow(g.id)} className="shrink-0" aria-label={`Показать «${card.teaser_tag}» на Ёлке`}>
+                  <VoxelThumb voxels={g.snowglobe?.voxels} />
+                </button>
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm text-amber-50 truncate font-serif">«{card.teaser_tag}»</div>
+                  <div className="text-[11px] text-slate-400 truncate">
+                    {tab === "lit" ? `${card.author_display_name} · ${card.city}` : card.city}
+                  </div>
+                  <div className="text-[11px] text-slate-300 mt-0.5">
+                    #{g.rank} · 🕯 {g.candles_count}
+                    {tab === "lit" &&
+                      ` · ваших ${g.my_candles} · ${
+                        g.last_lit_day === data?.today || litToday?.has(g.id) ? "горит сегодня" : dayLabel(g.last_lit_day, data?.today)
+                      }`}
+                    {tab === "mine" && g.is_quarantined && " · на проверке"}
+                  </div>
+                </div>
+                <div className="flex flex-col gap-1 shrink-0">
+                  <button type="button" onClick={() => onShow(g.id)} className="px-3 py-1.5 rounded-lg bg-amber-300 text-slate-950 text-xs font-semibold">
+                    Показать
+                  </button>
+                  {tab === "mine" ? (
+                    <div className="flex gap-1">
+                      <button type="button" onClick={() => onShare(g)} aria-label="Поделиться" className="flex-1 px-2 py-1.5 rounded-lg bg-white/10 text-slate-200 flex items-center justify-center">
+                        <ShareIcon className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onEdit(g.id)}
+                        aria-label="Переделать"
+                        title={g.can_edit ? "Переделать шар" : "Править можно раз в несколько дней"}
+                        className={`flex-1 px-2 py-1.5 rounded-lg text-xs ${g.can_edit ? "bg-white/10 text-slate-200" : "bg-white/5 text-slate-500"}`}
+                      >
+                        ✏️
+                      </button>
+                    </div>
+                  ) : (
+                    <button type="button" onClick={() => onShare(g)} className="px-3 py-1.5 rounded-lg bg-white/10 text-xs text-slate-200 flex items-center gap-1.5">
+                      <ShareIcon className="w-3.5 h-3.5" /> Позвать
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+          {tab === "lit" && lit.length > 0 && candlesLeft != null && (
+            <div className="text-[11px] text-slate-500 text-center pt-1">Свечей на сегодня: {candlesLeft}. Каждый день — новые.</div>
+          )}
+          {tab === "mine" && mine.length > 0 && <DeleteMyDataBlock />}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TelegramSheet({ status, maxStatus, hasGift, onConnect, onDisconnect, onClose }) {
+  const channels = [
+    { id: "tg", name: "Telegram", st: status, btn: "bg-sky-400 hover:bg-sky-300", icon: "✈️" },
+    { id: "max", name: "MAX", st: maxStatus, btn: "bg-indigo-400 hover:bg-indigo-300", icon: "💬" },
+  ];
+  const loading = !status || !maxStatus;
+  const live = channels.filter((c) => c.st?.enabled);
+  return (
+    <div className="fixed inset-0 z-[57] bg-slate-950/70 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4" role="dialog" aria-modal="true" aria-label="Уведомления">
+      <button type="button" aria-label="Закрыть" onClick={onClose} className="absolute inset-0" />
+      <div className={`${glassPanel} relative w-full max-w-md rounded-t-3xl sm:rounded-3xl p-5 space-y-3 wfg-safe-b wfg-mh-92 overflow-y-auto`}>
+        <div className="flex items-center justify-between">
+          <div className="font-serif text-lg text-amber-50">🔔 Уведомления</div>
+          <button type="button" onClick={onClose} aria-label="Закрыть" className="w-10 h-10 rounded-xl bg-white/10 text-slate-200 text-lg">✕</button>
+        </div>
+        <ul className="text-sm text-slate-300 space-y-1.5">
+          <li>🕯 «Ваш шар зажгли 5 раз»</li>
+          <li>👑 «Ваш шар — Шар дня!»</li>
+          <li>⏳ «До Кольца Чудес 1 час» и поздравление в полночь</li>
+        </ul>
+        {loading ? (
+          <div className="text-xs text-slate-400">Проверяем…</div>
+        ) : live.length === 0 ? (
+          <div className="text-xs text-amber-200/90">Бот уведомлений скоро заработает — загляните чуть позже.</div>
+        ) : !hasGift ? (
+          <div className="text-xs text-amber-200/90">Сначала повесьте свой шар — уведомления приходят о нём.</div>
+        ) : (
+          <div className="space-y-2">
+            <div className="text-xs text-slate-400">Выберите, где вам удобнее получать новости:</div>
+            {live.map((c) =>
+              c.st.linked ? (
+                <div key={c.id} className="flex items-center gap-2 p-2.5 rounded-xl bg-white/5 border border-white/10">
+                  <span className="flex-1 text-sm text-emerald-300">
+                    ✓ {c.name}
+                    {c.st.bot ? ` · @${c.st.bot}` : ""}
+                  </span>
+                  <button type="button" onClick={() => onDisconnect(c.id)} className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-xs text-slate-300">
+                    Отключить
+                  </button>
+                </div>
+              ) : (
+                <button key={c.id} type="button" onClick={() => onConnect(c.id)} className={`w-full py-3 rounded-xl text-slate-950 font-semibold text-sm ${c.btn}`}>
+                  {c.icon} Подключить в {c.name}
+                </button>
+              )
+            )}
+          </div>
+        )}
+        <div className="text-[11px] text-slate-500">Бот пишет только о вашем шаре и Кольце Чудес. Отключить можно в любой момент командой /stop.</div>
+      </div>
+    </div>
+  );
+}
+
+function AchievementsModal({ data, onClose }) {
+  const items = data?.items || [];
+  return (
+    <div className="fixed inset-0 z-[57] bg-slate-950/80 backdrop-blur-md flex items-end sm:items-center justify-center sm:p-4" role="dialog" aria-modal="true" aria-label="Ачивки мастера">
+      <button type="button" aria-label="Закрыть" onClick={onClose} className="absolute inset-0" />
+      <div className={`${glassPanel} relative w-full max-w-2xl wfg-mh-94 overflow-y-auto rounded-t-3xl sm:rounded-3xl p-5 space-y-3 wfg-safe-b`}>
+        <div className="wfg-sticky-head flex items-center justify-between">
+          <div>
+            <div className="font-serif text-xl text-amber-50">Ачивки мастера</div>
+            <div className="text-xs text-slate-400">
+              Получено {data?.unlocked ?? 0} из {data?.total ?? items.length}
+            </div>
+          </div>
+          <button type="button" onClick={onClose} aria-label="Закрыть" className="w-10 h-10 rounded-xl bg-white/10 text-slate-200 text-lg">✕</button>
+        </div>
+        {!data && <div className="text-sm text-slate-400">Считаем огоньки…</div>}
+        <div className="grid sm:grid-cols-2 gap-2">
+          {items.map((a) => (
+            <div
+              key={a.id}
+              className={`rounded-2xl border p-3 flex gap-3 items-center ${
+                a.unlocked ? "bg-amber-300/10 border-amber-300/30" : "bg-white/[0.03] border-white/10"
+              }`}
+            >
+              <div className={`text-3xl ${a.unlocked ? "" : "grayscale opacity-40"}`}>{a.icon}</div>
+              <div className="min-w-0 flex-1">
+                <div className={`text-sm font-semibold ${a.unlocked ? "text-amber-100" : "text-slate-300"}`}>{a.title}</div>
+                <div className="text-[11px] text-slate-400 leading-snug">{a.description}</div>
+                {!a.unlocked && a.target > 1 && (
+                  <div className="mt-1.5 h-1.5 rounded-full bg-white/10 overflow-hidden">
+                    <div className="h-full bg-amber-300/70" style={{ width: `${Math.round((a.progress / a.target) * 100)}%` }} />
+                  </div>
+                )}
+                {!a.unlocked && a.target > 1 && (
+                  <div className="mt-0.5 text-[10px] text-slate-500">
+                    {a.progress} / {a.target}
+                  </div>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function NewLookMenu({
+  isOpen,
+  onClose,
+  timeOfDay,
+  onTimeOfDay,
+  weatherId,
+  onWeather,
+  onToTop,
+  onToGround,
+  isHearthOn,
+  onToggleHearth,
+  isVoiceOn,
+  onToggleVoice,
+  onOpenRing,
+  onOpenGuide,
+  candleQuota,
+  candleLeaders,
+  onShowGift,
+  garlandMode,
+  onGarlandMode,
+  extraWeather = [],
+  extraGarlands = [],
+  fest = {},
+}) {
+  if (!isOpen) return null;
+  const chip = (active) =>
+    `px-3 py-2 rounded-xl border text-xs transition ${
+      active
+        ? "bg-amber-300 text-slate-950 border-amber-200 font-semibold"
+        : "bg-white/5 border-white/10 text-slate-200 hover:bg-white/10"
+    }`;
+  return (
+    <div className="fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label="Меню">
+      <button type="button" aria-label="Закрыть меню" onClick={onClose} className="absolute inset-0 bg-black/40" />
+      <div
+        className={`${glassPanel} absolute right-0 top-0 bottom-0 w-[min(360px,92vw)] rounded-l-3xl flex flex-col overflow-hidden`}
+      >
+        <div className="flex items-center justify-between px-5 pb-3 border-b border-white/10" style={{ paddingTop: "max(1.25rem, env(safe-area-inset-top))" }}>
+          <div className="font-serif text-xl text-amber-50">Ёлка</div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Закрыть"
+            className="w-10 h-10 rounded-xl bg-white/10 text-slate-200 hover:bg-white/15 text-lg"
+          >
+            ✕
+          </button>
+        </div>
+        <div className="flex-1 overflow-y-auto overscroll-contain px-5 pt-4 space-y-6 wfg-safe-b">
+
+        <WorldStatsBar />
+
+        <MenuSection title="Мои шары">
+          <div className="grid grid-cols-2 gap-1.5">
+            <button type="button" onClick={() => fest.onMine?.("mine")} className={chip(false)}>
+              🎄 Мои шары
+            </button>
+            <button type="button" onClick={() => fest.onMine?.("lit")} className={chip(false)}>
+              🕯 Я зажёг
+            </button>
+          </div>
+        </MenuSection>
+
+        <MenuSection title="Ярус памяти">
+          <button type="button" onClick={fest.onMemory} className={`${chip(false)} w-full text-left`}>
+            🕊 Портреты тех, кого с нами нет
+          </button>
+        </MenuSection>
+
+        <MenuSection title="Праздник">
+          <div className="grid grid-cols-2 gap-1.5">
+            <button type="button" onClick={fest.onAdvent} className={`${chip(false)} relative`}>
+              📅 Адвент
+              {fest.adventBadge && <span className="absolute top-1 right-1.5 w-2 h-2 rounded-full bg-rose-400" />}
+            </button>
+            <button type="button" onClick={fest.onAchievements} className={chip(false)}>
+              🏅 Ачивки{fest.achievementsLabel ? ` ${fest.achievementsLabel}` : ""}
+            </button>
+            <button type="button" onClick={fest.onTelegram} className={`${chip(Boolean(fest.telegramLinked))} col-span-2`}>
+              {fest.telegramLinked ? "🔔 Telegram ✓" : "🔔 Уведомления"}
+            </button>
+            {fest.fireworksUnlocked && (
+              <button type="button" onClick={fest.onRehearsal} className={`${chip(false)} col-span-2`}>
+                🎆 Запустить салют
+              </button>
+            )}
+          </div>
+        </MenuSection>
+
+        <MenuSection title="Свечи дня">
+          <CandleDaySection quota={candleQuota} leaders={candleLeaders} cityInfo={fest.cityInfo} onShowGift={onShowGift} />
+        </MenuSection>
+
+        <MenuSection title="Время суток">
+          <div className="grid grid-cols-4 gap-1.5">
+            {Object.values(TIME_OF_DAY).map((t) => (
+              <button key={t.id} type="button" onClick={() => onTimeOfDay(t.id)} className={chip(timeOfDay === t.id)}>
+                <div className="text-base leading-none mb-1">{t.icon}</div>
+                {t.label}
+              </button>
+            ))}
+          </div>
+        </MenuSection>
+
+        <MenuSection title="Погода">
+          <div className="grid grid-cols-2 gap-1.5">
+            {[...WEATHER_PRESETS, ...extraWeather].map((w) => (
+              <button
+                key={w.id}
+                type="button"
+                onClick={() => onWeather(w.id)}
+                className={`${chip(weatherId === w.id)} text-left flex items-center gap-2`}
+              >
+                <span className="text-base">{w.icon}</span>
+                <span className="leading-tight">
+                  {w.title}
+                  <span className={`block text-[10px] ${weatherId === w.id ? "text-slate-800" : "text-slate-400"}`}>
+                    {w.temp}
+                  </span>
+                </span>
+              </button>
+            ))}
+          </div>
+        </MenuSection>
+
+        <MenuSection title="Прогулка">
+          <div className="grid grid-cols-2 gap-1.5">
+            <button type="button" onClick={onToTop} className={chip(false)}>
+              К звезде
+            </button>
+            <button type="button" onClick={onToGround} className={chip(false)}>
+              К поляне
+            </button>
+            <button type="button" onClick={onToggleHearth} className={chip(isHearthOn)}>
+              {isHearthOn ? "Камин звучит" : "Звук камина"}
+            </button>
+            <button type="button" onClick={onToggleVoice} className={chip(isVoiceOn)} aria-pressed={!!isVoiceOn}>
+              {isVoiceOn ? "Дед Мороз говорит" : "Голос Деда Мороза"}
+            </button>
+            <button type="button" onClick={onOpenRing} className={chip(false)}>
+              Кольцо Чудес
+            </button>
+          </div>
+        </MenuSection>
+
+        <MenuSection title="Справка">
+          <button type="button" onClick={onOpenGuide} className={`${chip(false)} w-full`}>
+            Как это работает
+          </button>
+          <div className="mt-3 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-400">
+            <a href="/legal/privacy" target="_blank" rel="noopener" className="underline underline-offset-2 hover:text-slate-200">Политика данных</a>
+            <a href="/legal/terms" target="_blank" rel="noopener" className="underline underline-offset-2 hover:text-slate-200">Соглашение</a>
+            <a href="/legal" target="_blank" rel="noopener" className="underline underline-offset-2 hover:text-slate-200">Все документы</a>
+          </div>
+        </MenuSection>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function CompactGiftCard({
+  gift,
+  isPlaying,
+  isLooping,
+  playStep,
+  isOwn,
+  isLit,
+  isReported,
+  candlesLeft,
+  badge,
+  onPlay,
+  onToggleLoop,
+  onCandle,
+  rank,
+  total,
+  onRankDown,
+  onRankUp,
+  onClose,
+  onInspect,
+  onNft,
+  onReport,
+  onEdit,
+  onShare,
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const iconBtn =
+    "w-9 h-9 shrink-0 rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 flex items-center justify-center text-sm";
+  return (
+    <div className={`${glassPanel} fixed z-30 left-2.5 right-2.5 bottom-2.5 md:left-auto md:right-4 md:bottom-4 md:w-[400px] rounded-3xl p-3.5`}>
+      <div className="flex items-start gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="font-serif text-lg text-amber-50 leading-tight truncate">
+            «{gift.card_preview.teaser_tag}»
+          </div>
+          <div className="text-[12px] text-slate-400 truncate">
+            {gift.card_preview.author_display_name} · {gift.card_preview.city} · 🕯 {gift.candles_count}
+          </div>
+          {total > 0 && (
+            <div className="text-[11px] text-amber-200/70">
+              #{rank} из {total} в рейтинге{badge ? ` · ${badge}` : ""}
+            </div>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={onRankDown}
+          aria-label="Ниже в рейтинге"
+          title="Ниже в рейтинге"
+          className={iconBtn}
+        >
+          ‹
+        </button>
+        <button
+          type="button"
+          onClick={onRankUp}
+          aria-label="Выше в рейтинге"
+          title="Выше в рейтинге"
+          className={iconBtn}
+        >
+          ›
+        </button>
+        <button type="button" onClick={onClose} aria-label="Закрыть" className={iconBtn}>
+          ✕
+        </button>
+      </div>
+
+      {isPlaying && (
+        <div className="mt-2.5 flex gap-[3px]" aria-hidden="true">
+          {Array.from({ length: 16 }).map((_, i) => (
+            <span
+              key={i}
+              className={`h-1 flex-1 rounded-full ${playStep === i ? "bg-amber-300" : "bg-white/10"}`}
+            />
+          ))}
+        </div>
+      )}
+
+      <div className="mt-3 flex gap-2">
+        <button
+          type="button"
+          onClick={onPlay}
+          className="flex-1 py-2.5 rounded-xl bg-white/8 bg-white/5 hover:bg-white/10 border border-white/10 text-slate-100 text-sm"
+        >
+          {isPlaying ? "■ Стоп" : "▶ Мелодия"}
+        </button>
+        <button
+          type="button"
+          onClick={onCandle}
+          disabled={isOwn || isLit || candlesLeft === 0}
+          className="flex-1 py-2.5 rounded-xl bg-amber-300 hover:bg-amber-200 disabled:bg-amber-300/30 disabled:text-amber-100 text-slate-950 text-sm font-semibold"
+        >
+          {isOwn
+            ? "Ваш шар"
+            : isLit
+            ? "Свеча горит сегодня"
+            : candlesLeft === 0
+            ? "Свечи до полуночи"
+            : candlesLeft != null
+            ? `Зажечь свечу · ${candlesLeft}`
+            : "Зажечь свечу"}
+        </button>
+        {!gift.offline && onShare && (
+          <button type="button" onClick={onShare} aria-label="Поделиться" title="Поделиться" className={iconBtn + " h-auto w-11 flex items-center justify-center"}>
+            <ShareIcon />
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          aria-label="Ещё"
+          aria-expanded={expanded}
+          className={iconBtn + " h-auto w-11"}
+        >
+          ⋯
+        </button>
+      </div>
+
+      {expanded && (
+        <div className="mt-2.5 grid grid-cols-2 gap-1.5 text-xs">
+          <button type="button" onClick={onInspect} className="py-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-200">
+            Рассмотреть шар
+          </button>
+          {isOwn && !gift.offline && onEdit && (
+            <button type="button" onClick={onEdit} className="py-2 rounded-xl bg-amber-300/15 hover:bg-amber-300/25 text-amber-100">
+              ✏️ Переделать шар
+            </button>
+          )}
+          <button type="button" onClick={onNft} className="py-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-200">
+            Паспорт и 3D-капсула
+          </button>
+          <button
+            type="button"
+            onClick={onToggleLoop}
+            className={`py-2 rounded-xl ${isLooping ? "bg-amber-300/20 text-amber-200" : "bg-white/5 text-slate-200"} hover:bg-white/10`}
+          >
+            Повтор мелодии: {isLooping ? "вкл" : "выкл"}
+          </button>
+          {!gift.offline && (
+            <button
+              type="button"
+              onClick={onReport}
+              disabled={isReported}
+              className="py-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-400 disabled:opacity-50"
+            >
+              {isReported ? "Жалоба отправлена" : "Пожаловаться"}
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -3687,14 +2003,47 @@ export default function App() {
   const scrollTargetRef = useRef(9.5);
   // Рождественская погода и управление снегопадом (v15.1 Mobile-First)
   const [weatherPresetId, setWeatherPresetId] = useState("christmas_night");
-  const [snowDensityMultiplier, setSnowDensityMultiplier] = useState(0.7);
-  const [isForegroundSnowOn, setIsForegroundSnowOn] = useState(true);
+  const [snowDensityMultiplier, setSnowDensityMultiplier] = useState(LOOK_NEW ? 0.35 : 0.7);
+  // В новом облике крупные «боке»-хлопья поверх экрана выключены: они спорят с елью.
+  const [isForegroundSnowOn, setIsForegroundSnowOn] = useState(!LOOK_NEW);
   const [isHearthSoundOn, setIsHearthSoundOn] = useState(false);
+  // Голос Деда Мороза: включён по умолчанию, звучит только у подножия ёлки и после первого клика
+  const [isVoiceOn, setIsVoiceOn] = useState(() => getDedMorozVoice().isEnabled());
+  useEffect(() => {
+    const voice = getDedMorozVoice();
+    const unsub = voice.subscribe(setIsVoiceOn);
+    const unlock = () => voice.unlock();
+    window.addEventListener("pointerdown", unlock, { once: true, capture: true });
+    window.addEventListener("keydown", unlock, { once: true, capture: true });
+    window.addEventListener("touchstart", unlock, { once: true, capture: true });
+    return () => {
+      unsub();
+      window.removeEventListener("pointerdown", unlock, { capture: true });
+      window.removeEventListener("keydown", unlock, { capture: true });
+      window.removeEventListener("touchstart", unlock, { capture: true });
+    };
+  }, []);
+  const toggleVoice = () => {
+    const voice = getDedMorozVoice();
+    voice.unlock();
+    voice.setEnabled(!voice.isEnabled());
+  };
   const [isWeatherDrawerOpen, setIsWeatherDrawerOpen] = useState(false);
+  const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isMobileCardExpanded, setIsMobileCardExpanded] = useState(false);
 
   const weatherPresetRef = useRef(CHRISTMAS_ATMOSPHERE_PRESETS[0]);
-  const snowDensityRef = useRef(0.7);
+  // Новый облик: время суток и погода
+  const [timeOfDay, setTimeOfDay] = useState("night");
+  const [newWeatherId, setNewWeatherId] = useState("clear_night");
+  const atmosphereRef = useRef(null);
+  const timeOfDayRef = useRef("night");
+  const newWeatherRef = useRef(WEATHER_PRESETS[0]);
+  const cameraFocusRef = useRef(null);
+  const memoryTierRef = useRef(null);
+  const memorialsRef = useRef([]);
+  const openMemoryRef = useRef(null);
+  const snowDensityRef = useRef(LOOK_NEW ? 0.35 : 0.7);
 
   const [selectedGift, setSelectedGift] = useState(null);
   const [isInspectModalOpen, setIsInspectModalOpen] = useState(false);
@@ -3708,6 +2057,9 @@ export default function App() {
   const [totalLoaded, setTotalLoaded] = useState(0);
   const [totalVoxelsOnTree, setTotalVoxelsOnTree] = useState(0);
   const [litGiftIds, setLitGiftIds] = useState(() => loadLitGiftIds());
+  // Свечи дня: запас на сутки (пополняется в полночь по Москве) и лидеры дня.
+  const [candleQuota, setCandleQuota] = useState({ limit: 3, remaining: null, resetsAt: null });
+  const [candleLeaders, setCandleLeaders] = useState({ today: [], yesterday_winner: null });
   const [audioPlaybackState, setAudioPlaybackState] = useState({
     playingId: null,
     step: null,
@@ -3716,6 +2068,21 @@ export default function App() {
   });
 
   const [isWorkshopOpen, setIsWorkshopOpen] = useState(false);
+  // Мастерская монтируется при первом открытии и дальше живёт (черновик шара не теряется)
+  const [workshopMounted, setWorkshopMounted] = useState(false);
+  useEffect(() => {
+    if (isWorkshopOpen) setWorkshopMounted(true);
+  }, [isWorkshopOpen]);
+  useEffect(() => {
+    prefetchWorkshop();
+  }, []);
+  // Обе гирлянды горят всегда (выбор гирлянды из меню убран)
+  const [garlandMode, setGarlandMode] = useState("both");
+  const garlandModeRef = useRef(garlandMode);
+  useEffect(() => {
+    garlandModeRef.current = garlandMode;
+    firApiRef.current?.setGarlandMode?.(garlandMode);
+  }, [garlandMode]);
   const [isRingModalOpen, setIsRingModalOpen] = useState(false);
   const [myHungGift, setMyHungGift] = useState(null);
   const [owlBanner, setOwlBanner] = useState(null);
@@ -3726,6 +2093,52 @@ export default function App() {
   const [serverUnlockAtMs, setServerUnlockAtMs] = useState(null);
   // Разница «часы сервера − часы устройства»: у многих телефонов время сбито на минуты.
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
+
+  // --- праздник: адвент, карта, ачивки ---
+  const [adventOpened, setAdventOpened] = useState(() => loadAdventOpened());
+  const [isAdventOpen, setIsAdventOpen] = useState(false);
+  const [isAchOpen, setIsAchOpen] = useState(false);
+  const [achievements, setAchievements] = useState(null);
+  const [myCity, setMyCity] = useState("");
+  const adventDay = adventToday(Date.now() + clockOffsetMs);
+  const advent = useMemo(() => adventUnlockedItems(adventOpened, adventDay), [adventOpened, adventDay]);
+  const adventBadge = adventDay >= 1 && adventDay <= 31 && !adventOpened.has(adventDay);
+  const [midnightShow, setMidnightShow] = useState(null);
+  const [telegramStatus, setTelegramStatus] = useState(null);
+  const [isTelegramOpen, setIsTelegramOpen] = useState(false);
+  const [maxStatus, setMaxStatus] = useState(null);
+  const telegramLinked = Boolean(telegramStatus?.linked || maxStatus?.linked);
+  const refreshTelegram = useCallback(() => {
+    apiFetchTelegramStatus()
+      .then(setTelegramStatus)
+      .catch(() => setTelegramStatus({ enabled: false, linked: false }));
+    apiFetchMaxStatus()
+      .then(setMaxStatus)
+      .catch(() => setMaxStatus({ enabled: false, linked: false }));
+  }, []);
+  useEffect(() => {
+    refreshTelegram();
+  }, [refreshTelegram]);
+  const handleTelegram = () => {
+    refreshTelegram();
+    setIsTelegramOpen(true);
+  };
+  // Скрытая репетиция полуночи для проверки: /?rehearsal=1
+  useEffect(() => {
+    if (typeof window === "undefined" || !new URLSearchParams(window.location.search).has("rehearsal")) return undefined;
+    const t = window.setTimeout(() => {
+      zoomTargetRef.current = ZOOM_MAX;
+      setMidnightShow({ mode: "rehearsal", key: Date.now() });
+    }, 6000);
+    return () => window.clearTimeout(t);
+  }, []);
+
+  const startMidnightShow = useCallback((mode) => {
+    musicBoxSynth.init();
+    // отходим от Ёлки, чтобы небо с салютом было в кадре
+    zoomTargetRef.current = ZOOM_MAX;
+    setMidnightShow({ mode, key: Date.now() });
+  }, []);
   const [reportedGiftIds, setReportedGiftIds] = useState(() => new Set());
   // Свои шары (с сервера): у них нельзя зажечь свечу, и по ним считаем лимит.
   const [myGiftIds, setMyGiftIds] = useState(() => new Set());
@@ -3733,6 +2146,9 @@ export default function App() {
   const [toast, setToast] = useState(null);
   const toastTimerRef = useRef(null);
   const zoomTargetRef = useRef(1);
+  const firApiRef = useRef(null);
+  const fireworksRef = useRef(null);
+  const lastHangersRef = useRef([]);
   const [isWelcomeOpen, setIsWelcomeOpen] = useState(() => {
     try {
       return !localStorage.getItem(WELCOME_SEEN_KEY);
@@ -3764,8 +2180,31 @@ export default function App() {
   );
 
   useEffect(() => {
+    if (LOOK_NEW) return;
     weatherPresetRef.current = activeWeatherPreset;
   }, [activeWeatherPreset]);
+
+  // Новый облик: погода задаёт снег/ветер и время суток; время можно менять отдельно
+  useEffect(() => {
+    if (!LOOK_NEW) return;
+    const w = ALL_WEATHER.find((p) => p.id === newWeatherId) || WEATHER_PRESETS[0];
+    newWeatherRef.current = w;
+    weatherPresetRef.current = {
+      ...CHRISTMAS_ATMOSPHERE_PRESETS[0],
+      windSpeed: w.windSpeed,
+      fallSpeed: w.fallSpeed,
+      diamondSparkle: w.diamondSparkle,
+    };
+    snowDensityRef.current = w.snow;
+    setSnowDensityMultiplier(w.snow);
+    atmosphereRef.current?.set(timeOfDayRef.current, w);
+  }, [newWeatherId]);
+
+  useEffect(() => {
+    if (!LOOK_NEW) return;
+    timeOfDayRef.current = timeOfDay;
+    atmosphereRef.current?.set(timeOfDay, newWeatherRef.current);
+  }, [timeOfDay]);
 
   useEffect(() => {
     snowDensityRef.current = snowDensityMultiplier;
@@ -3774,6 +2213,36 @@ export default function App() {
   useEffect(() => {
     selectedGiftRef.current = selectedGift;
   }, [selectedGift]);
+
+  // Новый облик: камера облетает Ёлку к выбранному шару и чуть приближается.
+  // Первый автоматический выбор при загрузке пропускаем — сцена открывается общим планом.
+  // По ссылке /g/<id> (или /?gift=<id>) — наоборот, сразу летим к нужному шару.
+  const skipFirstFocusRef = useRef(!deepLinkGiftId());
+  const focusKey = selectedGift
+    ? `${selectedGift.id}:${selectedGift.coordinates?.sequence_number}`
+    : "";
+  useEffect(() => {
+    if (!LOOK_NEW) return;
+    if (!selectedGift) {
+      cameraFocusRef.current = null;
+      zoomTargetRef.current = 1;
+      return;
+    }
+    if (skipFirstFocusRef.current) {
+      skipFirstFocusRef.current = false;
+      return;
+    }
+    const { branch_angle_rad, radius_offset, y_height } = selectedGift.coordinates;
+    cameraFocusRef.current = {
+      angle: branch_angle_rad,
+      x: Math.cos(branch_angle_rad) * radius_offset,
+      y: 60.0 - y_height + 0.2,
+      z: Math.sin(branch_angle_rad) * radius_offset,
+    };
+    scrollTargetRef.current = Math.min(MAX_SCROLL_DEPTH, Math.max(0, y_height - 0.5));
+    zoomTargetRef.current = 0.6;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusKey]);
 
   useEffect(() => {
     return musicBoxSynth.subscribe((st) => {
@@ -3906,7 +2375,29 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [serverUnlockAtMs, clockOffsetMs]);
 
+  // Настоящая полночь: если Ёлка открыта, за 10 секунд до обмена начинается шоу.
+  useEffect(() => {
+    const target = serverUnlockAtMs ?? UNLOCK_TARGET_MS;
+    // куранты начинаются заранее: 12-й удар — ровно в полночь
+    const msLeft = target - (Date.now() + clockOffsetMs) - (CHIMES_LEAD_S * 1000 + 500);
+    if (msLeft < -5_000 || msLeft > 2 ** 31 - 1) return undefined;
+    const t = window.setTimeout(() => {
+      zoomTargetRef.current = ZOOM_MAX;
+      setMidnightShow({ mode: "live", key: target });
+    }, Math.max(0, msLeft));
+    return () => window.clearTimeout(t);
+  }, [serverUnlockAtMs, clockOffsetMs]);
+
   const syncInstancedMeshes = useCallback(() => {
+    if (LOOK_NEW) {
+      // Координаты меняем на месте: копии подарков в состоянии React делят
+      // с картой один объект coordinates и сразу видят новую раскладку.
+      const total = giftsMapRef.current.size;
+      giftsMapRef.current.forEach((gift, seq) => {
+        if (!gift?.coordinates) return;
+        Object.assign(gift.coordinates, computeDisplaySlot(seq, total));
+      });
+    }
     const glassGlobeMesh = glassGlobeMeshRef.current;
     const pedestalMesh = pedestalBaseMeshRef.current;
     const rimMesh = pedestalRimMeshRef.current;
@@ -3934,6 +2425,7 @@ export default function App() {
     const instanceToSeq = [];
     const candleMeta = [];
     const orbHaloMeta = [];
+    const hangers = [];
     let globeIdx = 0;
     let globalVoxelIdx = 0;
 
@@ -4028,6 +2520,8 @@ export default function App() {
         hasCandle: cCount > 0,
       });
 
+      hangers.push({ x: worldX, z: worldZ, topY: worldY + (LOOK_NEW ? 1.03 : 0.98) * ORB });
+
       orbHaloMeta.push({
         worldX,
         worldY: worldY + 0.14 * ORB,
@@ -4041,6 +2535,8 @@ export default function App() {
     });
 
     globeInstanceToSeqRef.current = instanceToSeq;
+    lastHangersRef.current = hangers;
+    if (firApiRef.current) firApiRef.current.setGiftHangers(hangers);
 
     glassGlobeMesh.count = globeIdx;
     pedestalMesh.count = globeIdx;
@@ -4133,6 +2629,7 @@ export default function App() {
           setMyGiftIds(new Set(profileRes.value.gift_ids));
         }
         if (profileRes.value.max_gifts) setMaxGifts(profileRes.value.max_gifts);
+        if (profileRes.value.city) setMyCity(profileRes.value.city);
       }
 
       const map = new Map();
@@ -4147,7 +2644,17 @@ export default function App() {
       }
       giftsMapRef.current = map;
 
-      const firstGift = map.get(0);
+      // Ссылка /?gift=<id> открывает конкретный шар (из «Поделиться» и 3D-открытки)
+      const wantedId = deepLinkGiftId();
+      let firstGift = map.get(0);
+      if (wantedId) {
+        for (const g of map.values()) {
+          if (g.id === wantedId) {
+            firstGift = g;
+            break;
+          }
+        }
+      }
       if (firstGift) setSelectedGift({ ...firstGift });
       syncInstancedMeshes();
     };
@@ -4163,6 +2670,10 @@ export default function App() {
     const disconnect = connectTreeEvents((event, data) => {
       if (event === "CELESTIAL_OWL_FLIGHT") {
         spawnOwlRef.current?.(data);
+      } else if (event === "greetings") {
+        emitGreetings(data);
+      } else if (event === "chat") {
+        emitChat(data);
       }
     });
     return disconnect;
@@ -4171,6 +2682,11 @@ export default function App() {
   useEffect(() => {
     const ring = selectionRingRef.current;
     if (!ring) return;
+    if (LOOK_NEW) {
+      // в новом облике выбранный шар выделяет камера (центрирует и приближает)
+      ring.visible = false;
+      return;
+    }
     if (!selectedGift) {
       ring.visible = false;
       return;
@@ -4891,6 +3407,7 @@ export default function App() {
           tz
         );
         treeLayer.rotation.y = tIdx + layer;
+        treeLayer.userData.oldForest = true;
         clearingGroup.add(treeLayer);
       }
     }
@@ -5097,7 +3614,7 @@ export default function App() {
 
     const glassGlobeGeo = new THREE.SphereGeometry(0.62, 24, 20);
     const glassGlobeMat = new THREE.MeshPhysicalMaterial({
-      color: "#e0f2fe",
+      color: "#fff3df",
       transparent: true,
       opacity: 0.4,
       roughness: 0.06,
@@ -5196,6 +3713,7 @@ export default function App() {
     let prevPointerX = 0;
     let manualAzimuthOffset = 0;
     let zoomLevel = zoomTargetRef.current;
+    const lookTarget = new THREE.Vector3(0, 60 - 9.5 - 1.1, 0);
     const clock = new THREE.Clock();
 
     spawnOwlRef.current = (payload) => {
@@ -5256,6 +3774,185 @@ export default function App() {
       });
     };
 
+    // ======================================================================
+    // НОВЫЙ ОБЛИК (по умолчанию; ?look=classic — прежний): реалистичная ель, HDR-свет, туман, DOF
+    // ======================================================================
+    let fir = null;
+    let clearing = null;
+    let residents = null;
+    let memoryTier = null;
+    let atmosphere = null;
+    let fireworks3d = null;
+    let lastElapsed = 0;
+    let tiltPasses = [];
+    let starRaysRef = null;
+    // ореолы гирлянды задаются в мировых единицах: переводим в пиксели экрана
+    const syncPointScale = () =>
+      fir?.setPointScale?.(
+        (renderer.domElement.height || container.clientHeight) / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2))
+      );
+    // Адаптивное качество: замеряем FPS после прогрева и упрощаем сцену на слабых устройствах
+    const perf = { frames: 0, start: 0, level: 0, done: false };
+    if (LOOK_NEW) {
+      const isMobileGpu =
+        window.matchMedia?.("(pointer: coarse)").matches || window.innerWidth < 760;
+      // старую ель, декор, шумные эффекты прячем (объекты остаются, но не рисуются)
+      [
+        trunkMesh,
+        coreCrownGroup,
+        boughInstanced,
+        snowCapInstanced,
+        pineconeInstanced,
+        frostSparkles,
+        decorGroup,
+        garlandInstanced,
+        garlandHalos,
+        snowCrystalInstanced,
+        orbHalos,
+        haloInstanced,
+      ].forEach((o) => {
+        if (o) o.visible = false;
+      });
+      clearingGroup.children.forEach((c) => {
+        if (c.userData.oldForest) c.visible = false;
+      });
+
+      fir = createRealisticFir({ isMobile: isMobileGpu });
+      scene.add(fir.group);
+      firApiRef.current = fir;
+      fir.setGarlandMode?.(garlandModeRef.current);
+      fir.setGiftHangers(lastHangersRef.current);
+      syncPointScale();
+
+      // Поляна: равнина, лес из настоящих елей, викторианские фонари, сугробы
+      clearingGroup.visible = false;
+      clearing = createClearing({ foliage: fir.foliage, isMobile: isMobileGpu });
+      scene.add(clearing.group);
+
+      // Жители площади в стиле «Пиксели» (≈0,5 МБ кубиков, грузятся после ёлки)
+      residents = createVoxResidents({
+        groundY: SNOW_Y + 0.04,
+        innerR: 28,
+        outerR: clearing.plazaRadius - 7,
+        isMobile: isMobileGpu,
+        obstacles: [...clearing.obstacles],
+        voice: getDedMorozVoice(),
+      });
+      scene.add(residents.group);
+
+      // «Ярус памяти»: пиксельные ангелы с портретами на нижнем ярусе
+      memoryTier = createMemoryTier({
+        radiusAt: (worldY) => getConeEnvelopeRadius(60 - worldY) + 1.25,
+        isMobile: isMobileGpu,
+      });
+      scene.add(memoryTier.group);
+      memoryTierRef.current = memoryTier;
+      memoryTier.setMemorials(memorialsRef.current);
+
+      // Шары — как настоящие ёлочные игрушки: без пьедестала и «пики»-свечи,
+      // с классическим колпачком и петелькой, за которую они подвешены на нити
+      pedestalInstanced.visible = false;
+      rimInstanced.visible = false;
+      flameInstanced.visible = false;
+      crownCapInstanced.geometry.dispose();
+      crownCapInstanced.geometry = createCapLoopGeometry();
+
+      scene.fog = new THREE.FogExp2("#0d1830", 0.0085);
+      starPointLight.intensity = 5;
+      bloomPass.radius = 0.55;
+      bloomPass.threshold = 0.82;
+
+      // Время суток, погода, HDR-освещение, звёзды, луна/солнце — с плавными переходами
+      atmosphere = createAtmosphereController({
+        scene,
+        renderer,
+        camera,
+        hemiLight,
+        dirLight,
+        auroraUniforms,
+        bloomPass,
+        fir,
+        lanterns: clearing.lanterns,
+      });
+      atmosphereRef.current = atmosphere;
+      atmosphere.set(timeOfDayRef.current, newWeatherRef.current);
+
+      // Объёмный салют (полночь, репетиция, окошко 31 декабря)
+      fireworks3d = createFireworks3D({
+        scene,
+        camera,
+        isMobile: isMobileGpu,
+        getAudioContext: () => musicBoxSynth.ctx,
+      });
+      fireworksRef.current = fireworks3d;
+
+      // Настоящая пятиконечная звезда вместо двух жёлтых ромбов
+      starCoreA.visible = false;
+      starCoreB.visible = false;
+      const starShape = new THREE.Shape();
+      for (let i = 0; i <= 10; i++) {
+        const r = i % 2 === 0 ? 1.45 : 0.6;
+        const a = (i / 10) * Math.PI * 2 + Math.PI / 2;
+        if (i === 0) starShape.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+        else starShape.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+      }
+      const starGeo = new THREE.ExtrudeGeometry(starShape, {
+        depth: 0.32,
+        bevelEnabled: true,
+        bevelThickness: 0.14,
+        bevelSize: 0.12,
+        bevelSegments: 3,
+      });
+      starGeo.center();
+      const newStar = new THREE.Mesh(
+        starGeo,
+        new THREE.MeshStandardMaterial({
+          color: "#ffe2a0",
+          emissive: "#ffb347",
+          emissiveIntensity: 1.8,
+          metalness: 0.65,
+          roughness: 0.28,
+        })
+      );
+      topStarGroup.add(newStar);
+      starGlow.material.color.set("#ffc766");
+      // лучи-вспышка, как у звезды в кадре с ёлкой: медленно вращаются
+      const starRays = new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: createStarRaysTexture(),
+          color: "#ffd88a",
+          transparent: true,
+          opacity: 0.85,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          fog: false,
+        })
+      );
+      starRays.scale.setScalar(9);
+      topStarGroup.add(starRays);
+      starRaysRef = starRays;
+      // звезда садится на острие верхушки-«лидера» (он заканчивается на ~59.7)
+      topStarGroup.position.y = 60.3;
+
+      // киношная глубина резкости: ель в фокусе, верх и низ кадра мягко размыты
+      const hBlur = new ShaderPass(HorizontalTiltShiftShader);
+      const vBlur = new ShaderPass(VerticalTiltShiftShader);
+      const blurAmount = isMobileGpu ? 1.6 : 2.4;
+      hBlur.uniforms.h.value = blurAmount / container.clientWidth;
+      vBlur.uniforms.v.value = blurAmount / container.clientHeight;
+      hBlur.uniforms.r.value = 0.5;
+      vBlur.uniforms.r.value = 0.5;
+      composer.insertPass(hBlur, composer.passes.length - 1);
+      composer.insertPass(vBlur, composer.passes.length - 1);
+      tiltPasses = [hBlur, vBlur];
+
+      if (typeof snowPointsMat !== "undefined" && snowPointsMat) {
+        snowPointsMat.size *= 0.45;
+        snowPointsMat.opacity = Math.min(snowPointsMat.opacity ?? 1, 0.6);
+      }
+      console.info("[WorldFir] Новый облик:", fir.stats, clearing.stats, residents.stats);
+    }
+
     const clampZoom = (z) => Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, z));
     let isPinching = false;
     let pinchStartDist = 0;
@@ -5265,6 +3962,7 @@ export default function App() {
 
     const onWheel = (e) => {
       e.preventDefault();
+      if (!e.ctrlKey) cameraFocusRef.current = null;
       // Ctrl+колесо — это и «щипок» на тачпаде ноутбука: приближение/отдаление.
       if (e.ctrlKey) {
         zoomTargetRef.current = clampZoom(zoomTargetRef.current * Math.exp(e.deltaY * 0.01));
@@ -5276,6 +3974,7 @@ export default function App() {
       );
     };
     const onMouseDown = (e) => {
+      cameraFocusRef.current = null;
       isDragging = true;
       dragDistance = 0;
       prevPointerY = e.clientY;
@@ -5292,7 +3991,8 @@ export default function App() {
         0,
         Math.min(MAX_SCROLL_DEPTH, scrollTargetRef.current + dy * 0.05)
       );
-      manualAzimuthOffset += dx * 0.006;
+      // без инверсии: тянем вправо — ель поворачивается вправо
+      manualAzimuthOffset -= dx * 0.006;
     };
     const onMouseUp = () => {
       isDragging = false;
@@ -5301,6 +4001,7 @@ export default function App() {
     // Полноценная поддержка сенсорного экрана (Touch-свайпы пальцем для вращения и полёта вдоль Ели)
     const onTouchStart = (e) => {
       if (!e.touches || e.touches.length === 0) return;
+      cameraFocusRef.current = null;
       if (e.touches.length >= 2) {
         // Второй палец — переходим в режим щипка, вращение не трогаем.
         isPinching = true;
@@ -5336,7 +4037,7 @@ export default function App() {
         0,
         Math.min(MAX_SCROLL_DEPTH, scrollTargetRef.current + dy * 0.065)
       );
-      manualAzimuthOffset += dx * 0.008;
+      manualAzimuthOffset -= dx * 0.008;
     };
     const onTouchEnd = (e) => {
       if (isPinching && (!e?.touches || e.touches.length < 2)) {
@@ -5356,6 +4057,11 @@ export default function App() {
       pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
 
       raycaster.setFromCamera(pointer, camera);
+      const memoryHit = memoryTier?.pick(raycaster);
+      if (memoryHit) {
+        openMemoryRef.current?.(memoryHit);
+        return;
+      }
       const targets = [
         glassGlobeMeshRef.current,
         pedestalBaseMeshRef.current,
@@ -5377,7 +4083,9 @@ export default function App() {
                 hitGift.melody.harp_track,
                 hitGift.melody.cello_track,
                 hitGift.melody.flute_track,
-                hitGift.melody.drum_track
+                hitGift.melody.drum_track,
+                null,
+                hitGift.melody.voices
               );
             } else {
               setSelectedGift({ ...hitGift });
@@ -5389,7 +4097,8 @@ export default function App() {
                 hitGift.melody.flute_track,
                 hitGift.melody.drum_track,
                 null,
-                hitGift.id
+                hitGift.id,
+                hitGift.melody.voices
               );
             }
           }
@@ -5420,17 +4129,67 @@ export default function App() {
 
       // Применяем параметры выбранной Рождественской Погоды к небу, туману и свету
       auroraUniforms.uTime.value = elapsed;
-      auroraUniforms.uTopColor.value.set(preset.skyTop);
-      auroraUniforms.uBottomColor.value.set(preset.skyBottom);
-      auroraUniforms.uAuroraStrength.value = preset.auroraStrength;
-      scene.background.set(preset.skyTop);
-      scene.fog.color.set(preset.fogColor);
-      hemiLight.color.set(preset.hemiSky);
-      hemiLight.groundColor.set(preset.hemiGround);
-      dirLight.color.set(preset.dirColor);
-      dirLight.intensity = preset.dirIntensity;
+      if (fir) {
+        fir.update(elapsed);
+        atmosphere?.update(Math.min(0.1, elapsed - lastElapsed), elapsed);
+        fireworks3d?.update(Math.min(0.1, elapsed - lastElapsed));
+        residents?.update(elapsed, elapsed - lastElapsed);
+        if (residents?.hosts) {
+          getDedMorozVoice().setDistance(
+            Math.hypot(camera.position.x - residents.hosts.x, camera.position.y - SNOW_Y, camera.position.z - residents.hosts.z)
+          );
+        }
+        memoryTier?.update(elapsed);
+        lastElapsed = elapsed;
+        if (!perf.done) {
+          if (elapsed > 2.5) {
+            if (!perf.start) perf.start = performance.now();
+            perf.frames++;
+            const span = performance.now() - perf.start;
+            if (span > 3000) {
+              const fps = (perf.frames * 1000) / span;
+              if (fps < 45 && perf.level === 0) {
+                // ступень 1: меньше хвои, без размытия, обычная плотность пикселей
+                perf.level = 1;
+                fir.setQuality(0.65);
+                tiltPasses.forEach((ps) => (ps.enabled = false));
+                renderer.setPixelRatio(1);
+                composer.setPixelRatio(1);
+              } else if (fps < 28 && perf.level === 1) {
+                // ступень 2: минимум хвои и без свечения
+                perf.level = 2;
+                fir.setQuality(0.45);
+                bloomPass.enabled = false;
+              } else {
+                perf.done = true;
+              }
+              perf.frames = 0;
+              perf.start = 0;
+              if (perf.level === 2) perf.done = true;
+              console.info("[WorldFir] FPS", Math.round(fps), "→ уровень качества", perf.level);
+            }
+          }
+        }
+      } else {
+        auroraUniforms.uTopColor.value.set(preset.skyTop);
+        auroraUniforms.uBottomColor.value.set(preset.skyBottom);
+        auroraUniforms.uAuroraStrength.value = preset.auroraStrength;
+        scene.background.set(preset.skyTop);
+        scene.fog.color.set(preset.fogColor);
+        hemiLight.color.set(preset.hemiSky);
+        hemiLight.groundColor.set(preset.hemiGround);
+        dirLight.color.set(preset.dirColor);
+        dirLight.intensity = preset.dirIntensity;
+      }
 
       scrollDepth += (scrollTargetRef.current - scrollDepth) * 0.08;
+      const focus = cameraFocusRef.current;
+      if (focus) {
+        // плавно доворачиваем камеру так, чтобы шар оказался прямо перед ней
+        let diff = focus.angle - scrollDepth * 0.18 - manualAzimuthOffset;
+        diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+        manualAzimuthOffset += diff * 0.06;
+      }
       const spiralAngle = scrollDepth * 0.18 + manualAzimuthOffset;
       zoomLevel += (zoomTargetRef.current - zoomLevel) * 0.12;
       const baseConeRadius = getConeEnvelopeRadius(scrollDepth) * 1.3 + 27.0;
@@ -5438,15 +4197,44 @@ export default function App() {
       // Ближе камера не подойдёт ни при каком зуме — без «погружения» в ветви.
       const minSafeDistance =
         getConeEnvelopeRadius(scrollDepth + 4.0) * 0.88 + 3.6 + 1.3 * GIFT_ORB_SCALE + 3.5;
-      const currentConeRadius = Math.max(minSafeDistance, baseConeRadius * zoomLevel);
+      // На вертикальном экране (9:16) по мере спуска отъезжаем от ёлки:
+      // узкий кадр иначе показывает только хвою, без жителей площади.
+      const portraitK = THREE.MathUtils.clamp((0.95 - camera.aspect) / 0.45, 0, 1);
+      const descentK = scrollDepth / MAX_SCROLL_DEPTH;
+      let currentConeRadius =
+        Math.max(minSafeDistance, baseConeRadius * zoomLevel) * (1 + 0.38 * portraitK * descentK * descentK);
       const camY = 60.0 - scrollDepth;
+      let camHeight = Math.max(camY + 1.9, MIN_CAMERA_Y);
+
+      // Внизу ёлки камера сама приходит к Деду Морозу и Снегурочке
+      const hostsInfo = residents?.hosts;
+      const bottomK = hostsInfo && !focus ? THREE.MathUtils.smoothstep(scrollDepth, MAX_SCROLL_DEPTH - 9, MAX_SCROLL_DEPTH - 0.5) : 0;
+      if (bottomK > 0) {
+        if (!isDragging && !isPinching) {
+          let d = hostsInfo.angle - (scrollDepth * 0.18 + manualAzimuthOffset);
+          d = Math.atan2(Math.sin(d), Math.cos(d));
+          manualAzimuthOffset += d * 0.05 * bottomK;
+        }
+        const hostCamR = hostsInfo.radius + (13 + 9 * portraitK) * zoomLevel;
+        currentConeRadius = THREE.MathUtils.lerp(currentConeRadius, Math.max(hostCamR, hostsInfo.radius + 6), bottomK);
+        camHeight = THREE.MathUtils.lerp(camHeight, SNOW_Y + 4.2, bottomK);
+      }
+      const spiralNow = scrollDepth * 0.18 + manualAzimuthOffset;
 
       camera.position.set(
-        Math.cos(spiralAngle) * currentConeRadius,
-        Math.max(camY + 1.9, MIN_CAMERA_Y),
-        Math.sin(spiralAngle) * currentConeRadius
+        Math.cos(spiralNow) * currentConeRadius,
+        camHeight,
+        Math.sin(spiralNow) * currentConeRadius
       );
-      camera.lookAt(0, camY - 1.1, 0);
+      // точка взгляда: ось Ёлки, а при выбранном шаре — смещается к нему
+      if (focus) lookTarget.lerp(new THREE.Vector3(focus.x, focus.y, focus.z), 0.08);
+      else if (bottomK > 0)
+        lookTarget.lerp(
+          new THREE.Vector3(0, camY - 1.1, 0).lerp(new THREE.Vector3(hostsInfo.x, SNOW_Y + 2.6, hostsInfo.z), bottomK),
+          0.08
+        );
+      else lookTarget.lerp(new THREE.Vector3(0, camY - 1.1, 0), 0.08);
+      camera.lookAt(lookTarget);
       skyDome.position.y = camY;
       topStarGroup.rotation.y = elapsed * 0.85;
 
@@ -5456,6 +4244,16 @@ export default function App() {
       if (orbHaloMatRef.current) orbHaloMatRef.current.uniforms.uTime.value = elapsed;
       starGlow.scale.setScalar(9.5 + Math.sin(elapsed * 2.6) * 1.2);
       starGlow.material.opacity = 0.5 + 0.18 * Math.sin(elapsed * 3.1);
+      if (fir) {
+        // в новом облике звезда — аккуратный огонёк, а не жёлтое пятно на полнеба
+        starGlow.scale.multiplyScalar(0.55);
+        starGlow.material.opacity *= 0.85;
+        if (starRaysRef) {
+          starRaysRef.material.rotation = elapsed * 0.08;
+          starRaysRef.scale.setScalar(8.5 + Math.sin(elapsed * 1.9) * 0.8);
+          starRaysRef.material.opacity = 0.55 + 0.12 * Math.sin(elapsed * 2.3);
+        }
+      }
       coreCrownGroup.rotation.z = Math.sin(elapsed * 0.55) * 0.0035;
       coreCrownGroup.rotation.x = Math.cos(elapsed * 0.42) * 0.0025;
       boughInstanced.rotation.z = coreCrownGroup.rotation.z;
@@ -5599,6 +4397,7 @@ export default function App() {
       camera.aspect = container.clientWidth / container.clientHeight;
       camera.updateProjectionMatrix();
       renderer.setSize(container.clientWidth, container.clientHeight);
+      syncPointScale();
       composer.setSize(container.clientWidth, container.clientHeight);
     };
     window.addEventListener("resize", handleResize);
@@ -5606,6 +4405,22 @@ export default function App() {
     return () => {
       cancelAnimationFrame(animFrameId);
       window.removeEventListener("resize", handleResize);
+      if (fir) {
+        fir.dispose();
+        firApiRef.current = null;
+      }
+      if (clearing) clearing.dispose();
+      if (residents) residents.dispose();
+      if (memoryTier) {
+        memoryTier.dispose();
+        memoryTierRef.current = null;
+      }
+      if (atmosphere) {
+        atmosphere.dispose();
+        atmosphereRef.current = null;
+        fireworks3d?.dispose();
+        fireworksRef.current = null;
+      }
       window.removeEventListener("mousemove", onMouseMove);
       window.removeEventListener("mouseup", onMouseUp);
       window.removeEventListener("touchend", onTouchEnd);
@@ -5659,11 +4474,122 @@ export default function App() {
     return focusedGiftUpdated;
   }, []);
 
+  const refreshCandles = useCallback(async () => {
+    const [st, lead] = await Promise.allSettled([apiFetchCandleStatus(), apiFetchCandleLeaders()]);
+    if (st.status === "fulfilled" && st.value) {
+      const v = st.value;
+      setCandleQuota({ limit: v.daily_limit, remaining: v.remaining_today, resetsAt: v.resets_at });
+      const ids = new Set(v.lit_today || []);
+      setLitGiftIds(ids);
+      saveLitGiftIds(ids);
+    }
+    if (lead.status === "fulfilled" && lead.value) {
+      setCandleLeaders({
+        today: lead.value.today || [],
+        yesterday_winner: lead.value.yesterday_winner || null,
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshCandles();
+  }, [refreshCandles]);
+
+  // В полночь по Москве свечи пополняются — подтягиваем новый запас и лидеров.
+  useEffect(() => {
+    if (!candleQuota.resetsAt) return undefined;
+    const ms = Date.parse(candleQuota.resetsAt) - (Date.now() + clockOffsetMs);
+    if (!Number.isFinite(ms)) return undefined;
+    const t = setTimeout(refreshCandles, Math.max(1000, Math.min(ms + 1500, 2 ** 31 - 1)));
+    return () => clearTimeout(t);
+  }, [candleQuota.resetsAt, clockOffsetMs, refreshCandles]);
+
+  const [cityInfo, setCityInfo] = useState(null);
+  useEffect(() => {
+    if (!myCity || !isMenuOpen) return;
+    apiFetchCityLeaders(myCity)
+      .then((d) => setCityInfo(d.my_city || null))
+      .catch(() => {});
+  }, [myCity, isMenuOpen]);
+
+  const refreshAchievements = useCallback(async () => {
+    try {
+      const data = await apiFetchAchievements();
+      setAchievements(data);
+      const unlocked = (data.items || []).filter((a) => a.unlocked).map((a) => a.id);
+      let seen = null;
+      try {
+        seen = JSON.parse(localStorage.getItem("wfg_ach_seen") || "null");
+      } catch {
+        seen = null;
+      }
+      if (Array.isArray(seen)) {
+        const fresh = (data.items || []).filter((a) => a.unlocked && !seen.includes(a.id));
+        if (fresh.length) showToast(`🏅 Новая ачивка: ${fresh.map((a) => `${a.icon} ${a.title}`).join(", ")}`, "success");
+      }
+      try {
+        localStorage.setItem("wfg_ach_seen", JSON.stringify(unlocked));
+      } catch {
+        /* без хранилища */
+      }
+    } catch {
+      /* ачивки — не критично */
+    }
+  }, [showToast]);
+
+  useEffect(() => {
+    refreshAchievements();
+  }, [refreshAchievements]);
+
+  const openAdventWindow = (d) => {
+    setAdventOpened((prev) => {
+      const next = new Set(prev).add(d.day);
+      saveAdventOpened(next);
+      return next;
+    });
+    const where = {
+      template: "уже в мастерской, в шаблонах",
+      voice: "уже в студии мелодии",
+      color: "уже в палитре мастерской",
+      weather: "уже в меню погоды",
+      garland: "уже в меню гирлянды",
+      melody: "уже в студии — кнопки «Сочинить»",
+      effect: "запускайте из меню «Праздник»",
+    }[d.type];
+    showToast(`🎁 ${d.day} декабря: ${d.title} — ${where}!`, "success");
+    musicBoxSynth.playSingleNote("celesta", 13, "bells");
+    if (d.type === "weather") {
+      setNewWeatherId(d.id);
+      const w = ALL_WEATHER.find((p) => p.id === d.id);
+      if (w) setTimeOfDay(w.time);
+    }
+    if (d.type === "garland") setGarlandMode("ice");
+  };
+
+  const focusGiftById = (giftId) => {
+    for (const g of giftsMapRef.current.values()) {
+      if (g.id === giftId) {
+        setSelectedGift({ ...g });
+        setIsMenuOpen(false);
+        return true;
+      }
+    }
+    showToast("Этот шар сейчас не на Ёлке.", "info");
+    return false;
+  };
+
   const handleLightCandle = () => {
     if (!selectedGift || litGiftIds.has(selectedGift.id)) return;
     if (myGiftIds.has(selectedGift.id)) {
       showToast("Это ваш шар 🙂 Свечи у него зажигают другие мастера.", "info");
       return;
+    }
+    if (!selectedGift.offline && candleQuota.remaining === 0) {
+      showToast("Свечи на сегодня закончились 🕯 Новые появятся в полночь по Москве.", "info");
+      return;
+    }
+    if (!selectedGift.offline && candleQuota.remaining != null) {
+      setCandleQuota((q) => ({ ...q, remaining: Math.max(0, (q.remaining ?? 1) - 1) }));
     }
     const seq = selectedGift.coordinates.sequence_number;
     const nodeInMap = giftsMapRef.current.get(seq);
@@ -5695,6 +4621,8 @@ export default function App() {
             );
           }
           showToast("🕯 Свеча зажжена — шар поднялся выше на Ёлке!", "success");
+          refreshCandles();
+          refreshAchievements();
         })
         .catch((err) => {
           // Сервер свечу не засчитал — откатываем оптимистичный +1 и честно говорим почему.
@@ -5707,14 +4635,15 @@ export default function App() {
             setMyGiftIds((prev) => new Set(prev).add(litId));
             showToast("Это ваш шар 🙂 Свечи у него зажигают другие мастера.", "info");
           } else if (err?.status === 409) {
-            showToast("Вы уже зажигали свечу у этого шара — одна свеча от каждого гостя.", "info");
+            showToast("Сегодня вы уже зажгли свечу у этого шара. Завтра — снова можно.", "info");
           } else if (err?.status === 429) {
             markLit(false);
-            showToast("Слишком много свечей подряд. Передохните минутку ✨", "warn");
+            showToast(err.message || "Свечи на сегодня закончились. Новые — после полуночи.", "warn");
           } else {
             markLit(false);
             showToast("Нет связи с Ёлкой — свеча не засчитана. Попробуйте ещё раз.", "warn");
           }
+          refreshCandles();
         });
     }
 
@@ -5755,6 +4684,103 @@ export default function App() {
     }
   };
 
+  const [editingGift, setEditingGift] = useState(null);
+  const [inviteGift, setInviteGift] = useState(null);
+  const [myGiftsSheet, setMyGiftsSheet] = useState(null); // null | "mine" | "lit"
+  // «Ярус памяти»: null | { openId?, create? }
+  const [memorySheet, setMemorySheet] = useState(() => {
+    const id = deepLinkMemoryId();
+    return id ? { openId: id } : null;
+  });
+  const reloadMemorials = () =>
+    fetchMemorials()
+      .then((d) => {
+        memorialsRef.current = d.items || [];
+        memoryTierRef.current?.setMemorials(memorialsRef.current);
+      })
+      .catch(() => {});
+  useEffect(() => {
+    reloadMemorials();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  openMemoryRef.current = (id) => setMemorySheet({ openId: id });
+  // Мелодии шаров памяти играет та же шкатулка, что и у подарков (по кругу, тише)
+  const memorialPlayer = useMemo(
+    () => ({
+      play: (m, id) => {
+        musicBoxSynth.setLooping(true);
+        musicBoxSynth.playMelody(m.tempo, m.celesta, m.harp, m.cello, m.flute, new Array(16).fill(0), null, id, m.voices || null);
+      },
+      note: (slot, idx, voice) => musicBoxSynth.playSingleNote(slot, idx, voice || null),
+      stop: () => {
+        musicBoxSynth.setLooping(false);
+        musicBoxSynth.stop();
+      },
+    }),
+    []
+  );
+  const showMemoryOnTree = (m) => {
+    const slot = memoryTierRef.current?.slotOf(m.id);
+    setMemorySheet(null);
+    if (!slot) return;
+    cameraFocusRef.current = { angle: slot.angle, x: slot.x, y: slot.y + 1.2, z: slot.z };
+    scrollTargetRef.current = Math.min(MAX_SCROLL_DEPTH, Math.max(0, 60 - slot.y - 1.5));
+    zoomTargetRef.current = 0.55;
+  };
+  const [collection, setCollection] = useState(null);
+  const [collectionLoading, setCollectionLoading] = useState(false);
+  const [collectionError, setCollectionError] = useState(false);
+  const openMyGifts = (tab) => {
+    setIsMenuOpen(false);
+    setMyGiftsSheet(tab);
+    setCollectionLoading(true);
+    setCollectionError(false);
+    apiFetchMyCollection()
+      .then(setCollection)
+      .catch(() => setCollectionError(true))
+      .finally(() => setCollectionLoading(false));
+  };
+
+  const handleOpenEdit = async (giftId) => {
+    try {
+      const mine = await apiFetchMyGift(giftId);
+      if (!mine.can_edit) {
+        const when = mine.next_edit_at
+          ? new Date(mine.next_edit_at).toLocaleString("ru-RU", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })
+          : null;
+        showToast(
+          when
+            ? `Шар можно переделывать раз в ${mine.edit_cooldown_days} дн. Следующая правка — ${when}.`
+            : "Сейчас этот шар изменить нельзя.",
+          "info"
+        );
+        return;
+      }
+      musicBoxSynth.stop();
+      setEditingGift(mine);
+      setIsWorkshopOpen(true);
+    } catch (err) {
+      showToast(isNetworkError(err) ? "Нет связи с Ёлкой — попробуйте позже." : err.message, "warn");
+    }
+  };
+
+  const handleGiftUpdated = async (formData) => {
+    if (!editingGift) return;
+    const dto = await apiUpdateGift(editingGift.id, formData);
+    const fresh = giftNodeFromDTO(dto);
+    for (const [seq, g] of giftsMapRef.current.entries()) {
+      if (g.id === dto.id) {
+        giftsMapRef.current.set(seq, { ...fresh, coordinates: { ...g.coordinates } });
+        break;
+      }
+    }
+    const placed = resortTreeByLightHierarchy(dto.id);
+    syncInstancedMeshes();
+    if (placed) setSelectedGift(placed);
+    setEditingGift(null);
+    showToast("✨ Шар обновлён! Свечи остались с ним.", "success");
+  };
+
   const handleGiftCreated = async (formData) => {
     const orderIdx = giftsMapRef.current.size;
     const wishText = formData.card.secret_wish || "";
@@ -5765,6 +4791,8 @@ export default function App() {
         const dto = await apiCreateGift(formData);
         newGiftNode = giftNodeFromDTO(dto);
         if (dto.my_user_id) setMyUserId(dto.my_user_id);
+        if (formData.card?.city) setMyCity(formData.card.city);
+        window.setTimeout(refreshAchievements, 800);
         const nextCount = myGiftIds.size + 1;
         setMyGiftIds((prev) => new Set(prev).add(dto.id));
         showToast(
@@ -5827,6 +4855,7 @@ export default function App() {
 
     setMyHungGift(placedGift);
     setSelectedGift(placedGift);
+    if (!placedGift.offline) window.setTimeout(() => setInviteGift(placedGift), 1600);
     scrollTargetRef.current = Math.min(
       MAX_SCROLL_DEPTH,
       placedGift.coordinates.y_height
@@ -5839,16 +4868,22 @@ export default function App() {
       placedGift.melody.flute_track,
       placedGift.melody.drum_track,
       null,
-      placedGift.id
+      placedGift.id,
+      placedGift.melody.voices
     );
   };
 
+  // Место 0 — лидер. delta=-1: выше по рейтингу (кнопка ›), +1: ниже (‹).
   const handleStepNeighborGift = (delta) => {
     if (!selectedGift) return;
     const total = giftsMapRef.current.size;
     if (total === 0) return;
-    const nextSeq =
-      (selectedGift.coordinates.sequence_number + delta + total) % total;
+    const curSeq = selectedGift.coordinates.sequence_number;
+    let nextSeq = (curSeq + delta + total) % total;
+    if (LOOK_NEW && (curSeq + delta < 0 || curSeq + delta >= total)) {
+      showToast(delta < 0 ? "Это лидер рейтинга 👑" : "Это последний шар в рейтинге", "info");
+      return;
+    }
     const nextGift = giftsMapRef.current.get(nextSeq);
     if (nextGift) {
       setSelectedGift({ ...nextGift });
@@ -5864,7 +4899,8 @@ export default function App() {
         nextGift.melody.flute_track,
         nextGift.melody.drum_track,
         null,
-        nextGift.id
+        nextGift.id,
+        nextGift.melody.voices
       );
     }
   };
@@ -5895,16 +4931,101 @@ export default function App() {
       />
 
       {/* Морозная рождественская изморозь по краям экрана */}
-      <div
+      {!LOOK_NEW && <div
         className="fixed inset-0 pointer-events-none z-10 transition-opacity duration-700"
         style={{
           opacity: activeWeatherPreset.frostVignette,
           background:
             "radial-gradient(circle at 50% 50%, transparent 58%, rgba(186, 230, 253, 0.22) 88%, rgba(224, 242, 254, 0.45) 100%)",
         }}
-      />
+      />}
 
       {/* ЕДИНАЯ ВЕРХНЯЯ ПАНЕЛЬ БЕЗ НАЛОЖЕНИЙ (Mobile-First + Desktop) */}
+      {LOOK_NEW && (
+        <NewLookTopBar
+          countdownText={countdownText}
+          isOfflineMode={isOfflineMode}
+          onOpenRing={() => setIsRingModalOpen(true)}
+          onOpenWorkshop={() => setIsWorkshopOpen(true)}
+          onOpenMenu={() => setIsMenuOpen(true)}
+          onOpenMine={() => openMyGifts("mine")}
+        />
+      )}
+      <NewLookMenu
+        isOpen={LOOK_NEW && isMenuOpen}
+        onClose={() => setIsMenuOpen(false)}
+        timeOfDay={timeOfDay}
+        onTimeOfDay={setTimeOfDay}
+        weatherId={newWeatherId}
+        onWeather={(id) => {
+          setNewWeatherId(id);
+          const w = ALL_WEATHER.find((p) => p.id === id);
+          if (w) setTimeOfDay(w.time);
+        }}
+        onToTop={() => {
+          cameraFocusRef.current = null;
+          scrollTargetRef.current = 2.0;
+          setIsMenuOpen(false);
+        }}
+        onToGround={() => {
+          cameraFocusRef.current = null;
+          scrollTargetRef.current = 56.0;
+          setIsMenuOpen(false);
+        }}
+        isVoiceOn={isVoiceOn}
+        onToggleVoice={toggleVoice}
+        isHearthOn={isHearthSoundOn}
+        onToggleHearth={() => {
+          const next = !isHearthSoundOn;
+          setIsHearthSoundOn(next);
+          musicBoxSynth.toggleCozyHearthAmbient(next);
+        }}
+        onOpenRing={() => {
+          setIsMenuOpen(false);
+          setIsRingModalOpen(true);
+        }}
+        candleQuota={candleQuota}
+        candleLeaders={candleLeaders}
+        garlandMode={garlandMode}
+        onGarlandMode={setGarlandMode}
+        extraWeather={advent.weather}
+        extraGarlands={advent.garlands}
+        fest={{
+          cityInfo,
+          onMine: openMyGifts,
+          onMemory: () => {
+            setIsMenuOpen(false);
+            setMemorySheet({});
+          },
+          onAdvent: () => {
+            setIsMenuOpen(false);
+            setIsAdventOpen(true);
+          },
+          adventBadge,
+          onAchievements: () => {
+            setIsMenuOpen(false);
+            setIsAchOpen(true);
+            refreshAchievements();
+          },
+          achievementsLabel: achievements ? `${achievements.unlocked}/${achievements.total}` : "",
+          onTelegram: () => {
+            setIsMenuOpen(false);
+            handleTelegram();
+          },
+          telegramLinked,
+          onRehearsal: () => {
+            setIsMenuOpen(false);
+            startMidnightShow("fireworks");
+          },
+          fireworksUnlocked: advent.fireworks,
+        }}
+        onShowGift={focusGiftById}
+        onOpenGuide={() => {
+          setIsMenuOpen(false);
+          setIsWelcomeOpen(true);
+        }}
+      />
+      {!LOOK_NEW && (
       <div className="fixed top-2.5 left-2.5 right-2.5 z-30 flex flex-col gap-2 pointer-events-none">
         {/* Главная компактная строка управления */}
         <div className="flex items-center justify-between gap-2">
@@ -5956,7 +5077,7 @@ export default function App() {
               className="bg-[#0b1528]/85 backdrop-blur-xl border border-amber-400/40 rounded-2xl px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-right shadow-2xl whitespace-nowrap"
             >
               <div className="text-[9px] sm:text-[10px] uppercase tracking-wider text-amber-400 font-semibold">
-                🦉 Кольцо & NFT
+                🦉 Кольцо Чудес
               </div>
               <div className="text-[11px] sm:text-xs font-mono font-bold text-amber-50">
                 ⏳ {countdownText}
@@ -6007,6 +5128,19 @@ export default function App() {
             }`}
           >
             🔥 Камин {isHearthSoundOn ? "ВКЛ" : ""}
+          </button>
+          <button
+            type="button"
+            onClick={toggleVoice}
+            aria-pressed={isVoiceOn}
+            title={isVoiceOn ? "Выключить голос Деда Мороза" : "Включить голос Деда Мороза"}
+            className={`px-2.5 py-1 rounded-xl border text-[11px] font-semibold whitespace-nowrap shrink-0 ${
+              isVoiceOn
+                ? "bg-red-500/25 border-red-300/70 text-red-100"
+                : "bg-[#091224]/85 border-slate-700 text-slate-300"
+            }`}
+          >
+            🎅 Голос {isVoiceOn ? "ВКЛ" : "выкл"}
           </button>
           <button
             type="button"
@@ -6118,6 +5252,7 @@ export default function App() {
           </div>
         )}
       </div>
+      )}
 
       {owlBanner && (
         <div className="fixed top-24 left-1/2 -translate-x-1/2 z-40 pointer-events-none animate-bounce">
@@ -6135,8 +5270,59 @@ export default function App() {
         </div>
       )}
 
-      {selectedGift && (
-        <div className="fixed bottom-2.5 right-2.5 left-2.5 md:left-auto md:w-[450px] max-h-[75vh] overflow-y-auto bg-[#0b1528]/92 backdrop-blur-xl border border-amber-400/45 rounded-2xl sm:rounded-3xl p-3 sm:p-4 shadow-2xl z-30">
+      <GreetingWave raised={Boolean(selectedGift && LOOK_NEW)} />
+
+      {selectedGift && LOOK_NEW && (
+        <CompactGiftCard
+          key={selectedGift.id}
+          gift={selectedGift}
+          isPlaying={isSelectedGiftPlaying}
+          isLooping={audioPlaybackState.isLooping}
+          playStep={audioPlaybackState.step}
+          isOwn={myGiftIds.has(selectedGift.id)}
+          isLit={litGiftIds.has(selectedGift.id)}
+          isReported={reportedGiftIds.has(selectedGift.id)}
+          candlesLeft={selectedGift.offline ? null : candleQuota.remaining}
+          badge={
+            candleLeaders.yesterday_winner?.gift_id === selectedGift.id
+              ? "👑 Шар дня"
+              : candleLeaders.today[0]?.gift_id === selectedGift.id
+              ? "★ лидер дня"
+              : ""
+          }
+          onPlay={() =>
+            musicBoxSynth.toggleMelody(
+              selectedGift.id,
+              selectedGift.melody.tempo_bpm,
+              selectedGift.melody.celesta_track,
+              selectedGift.melody.harp_track,
+              selectedGift.melody.cello_track,
+              selectedGift.melody.flute_track,
+              selectedGift.melody.drum_track,
+              null,
+              selectedGift.melody.voices
+            )
+          }
+          onToggleLoop={() => musicBoxSynth.setLooping(!audioPlaybackState.isLooping)}
+          onCandle={handleLightCandle}
+          rank={selectedGift.coordinates.sequence_number + 1}
+          total={giftsMapRef.current.size}
+          onRankUp={() => handleStepNeighborGift(-1)}
+          onRankDown={() => handleStepNeighborGift(1)}
+          onClose={() => {
+            musicBoxSynth.stop();
+            setSelectedGift(null);
+          }}
+          onInspect={() => setIsInspectModalOpen(true)}
+          onNft={() => setNftModalState({ isOpen: true, gift: selectedGift, recipientCity: null })}
+          onReport={handleReportGift}
+          onEdit={() => handleOpenEdit(selectedGift.id)}
+          onShare={() => setInviteGift(selectedGift)}
+        />
+      )}
+
+      {selectedGift && !LOOK_NEW && (
+        <div className="fixed bottom-2.5 right-2.5 left-2.5 md:left-auto md:w-[450px] wfg-mh-75 overflow-y-auto bg-[#0b1528]/92 backdrop-blur-xl border border-amber-400/45 rounded-2xl sm:rounded-3xl p-3 sm:p-4 shadow-2xl z-30">
           <div className="flex justify-between items-center gap-2">
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
@@ -6237,7 +5423,7 @@ export default function App() {
                 }
                 className="w-full py-1.5 px-3 rounded-xl bg-gradient-to-r from-sky-500/25 to-indigo-500/25 hover:from-sky-500/35 hover:to-indigo-500/35 border border-sky-400/50 text-sky-200 font-semibold text-xs transition"
               >
-                💎 NFT-Паспорт & Скачать 3D-Капсулу
+                📜 Паспорт шара и 3D-открытка
               </button>
             </div>
           </div>
@@ -6295,7 +5481,9 @@ export default function App() {
                   selectedGift.melody.harp_track,
                   selectedGift.melody.cello_track,
                   selectedGift.melody.flute_track,
-                  selectedGift.melody.drum_track
+                  selectedGift.melody.drum_track,
+                  null,
+                  selectedGift.melody.voices
                 )
               }
               className={`flex-1 py-2 px-3 rounded-xl border text-xs font-bold whitespace-nowrap transition ${
@@ -6337,16 +5525,17 @@ export default function App() {
       )}
 
       {isInspectModalOpen && selectedGift && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#030712]/90 backdrop-blur-xl p-4">
-          <div className="bg-[#091224] border border-amber-400/50 rounded-3xl p-6 max-w-md w-full flex flex-col items-center space-y-4 shadow-2xl">
-            <div className="w-full flex items-center justify-between">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#030712]/90 backdrop-blur-xl sm:p-4" role="dialog" aria-modal="true" aria-label="Рассмотреть шар">
+          <div className="bg-[#091224] border border-amber-400/50 rounded-t-3xl sm:rounded-3xl p-5 max-w-md w-full flex flex-col items-center space-y-4 shadow-2xl wfg-mh-92 overflow-y-auto wfg-safe-b">
+            <div className="wfg-sticky-head w-full flex items-center justify-between self-stretch">
               <span className="text-xs uppercase tracking-widest text-amber-400 font-semibold">
-                🤲 Витрина Ручного Творчества
+                🤲 Рассмотреть шар
               </span>
               <button
                 type="button"
                 onClick={() => setIsInspectModalOpen(false)}
-                className="w-8 h-8 rounded-lg bg-slate-800 text-slate-200"
+                aria-label="Закрыть"
+                className="w-10 h-10 rounded-xl bg-slate-800 text-slate-200 text-lg"
               >
                 ✕
               </button>
@@ -6373,20 +5562,133 @@ export default function App() {
               }}
               className="w-full py-2.5 px-4 rounded-xl bg-amber-400 text-slate-950 font-bold text-xs"
             >
-              💎 Открыть NFT-Паспорт и скачать 3D-Капсулу
+              📜 Паспорт шара и 3D-открытка
             </button>
           </div>
         </div>
       )}
 
       {/* Модальное окно Мастерской 3D-Шара и 5-дорожечной Симфонии */}
-      <GiftWorkshopModal
-        isOpen={isWorkshopOpen}
-        onClose={() => setIsWorkshopOpen(false)}
-        onGiftCreated={handleGiftCreated}
-        remainingGifts={isOfflineMode ? null : Math.max(0, maxGifts - myGiftIds.size)}
-        maxGifts={maxGifts}
-      />
+      {workshopMounted && (
+        <React.Suspense fallback={isWorkshopOpen ? <WorkshopLoading /> : null}>
+          <GiftWorkshopModal
+            isOpen={isWorkshopOpen}
+            onClose={() => {
+              setIsWorkshopOpen(false);
+              setEditingGift(null);
+            }}
+            onGiftCreated={handleGiftCreated}
+            onGiftUpdated={handleGiftUpdated}
+            editGift={editingGift}
+            advent={advent}
+            remainingGifts={isOfflineMode ? null : Math.max(0, maxGifts - myGiftIds.size)}
+            maxGifts={maxGifts}
+          />
+        </React.Suspense>
+      )}
+
+      {midnightShow && (
+        <React.Suspense fallback={null}>
+          <MidnightShow
+            key={midnightShow.key}
+            mode={midnightShow.mode}
+            startAtMs={serverUnlockAtMs ?? UNLOCK_TARGET_MS}
+            nowOffsetMs={clockOffsetMs}
+            onOwl={() => musicBoxSynth.playOwlChime()}
+            fireworks3d={fireworksRef.current}
+            getAudioContext={() => {
+              musicBoxSynth.init();
+              return musicBoxSynth.ctx;
+            }}
+            onDone={(mode) => {
+              setMidnightShow(null);
+              if (mode === "live") setIsRingModalOpen(true);
+            }}
+          />
+        </React.Suspense>
+      )}
+
+      {isAdventOpen && (
+        <AdventModal today={adventDay} opened={adventOpened} onOpen={openAdventWindow} onClose={() => setIsAdventOpen(false)} />
+      )}
+      {isTelegramOpen && (
+        <TelegramSheet
+          status={telegramStatus}
+          maxStatus={maxStatus}
+          hasGift={myGiftIds.size > 0}
+          onClose={() => setIsTelegramOpen(false)}
+          onConnect={async (kind) => {
+            // окно открываем сразу (в обработчике клика), иначе браузер его заблокирует
+            const win = window.open("about:blank", "_blank");
+            try {
+              const { url } = await (kind === "max" ? apiCreateMaxLink() : apiCreateTelegramLink());
+              if (win) win.location.href = url;
+              else window.location.href = url;
+              showToast(`Нажмите «Старт» в ${kind === "max" ? "MAX" : "Telegram"} — и уведомления подключатся 🔔`, "info");
+              window.setTimeout(refreshTelegram, 15000);
+            } catch (err) {
+              win?.close();
+              showToast(err.message || "Не удалось подключить бота", "warn");
+            }
+          }}
+          onDisconnect={async (kind) => {
+            await (kind === "max" ? apiDeleteMaxLink() : apiDeleteTelegramLink()).catch(() => {});
+            refreshTelegram();
+          }}
+        />
+      )}
+      {isAchOpen && <AchievementsModal data={achievements} onClose={() => setIsAchOpen(false)} />}
+
+      {memorySheet && (
+        <React.Suspense fallback={<WorkshopLoading text="🕊 Открываем Ярус памяти…" />}>
+        <MemorySheet
+          openId={memorySheet.openId || null}
+          kinToken={memorySheet.openId ? deepLinkMemoryKin() : ""}
+          startCreate={Boolean(memorySheet.create)}
+          onClose={() => {
+            setMemorySheet(null);
+            if (deepLinkMemoryId()) window.history.replaceState(null, "", "/");
+          }}
+          onChanged={reloadMemorials}
+          onShowOnTree={showMemoryOnTree}
+          player={memorialPlayer}
+        />
+        </React.Suspense>
+      )}
+
+      {myGiftsSheet && (
+        <MyGiftsSheet
+          key={myGiftsSheet}
+          data={collection}
+          loading={collectionLoading}
+          error={collectionError}
+          onRetry={() => openMyGifts(myGiftsSheet)}
+          initialTab={myGiftsSheet}
+          litToday={litGiftIds}
+          candlesLeft={candleQuota.remaining}
+          onClose={() => setMyGiftsSheet(null)}
+          onCreate={() => {
+            setMyGiftsSheet(null);
+            setIsWorkshopOpen(true);
+          }}
+          onShow={(id) => {
+            if (focusGiftById(id)) setMyGiftsSheet(null);
+          }}
+          onShare={(g) => setInviteGift(giftNodeFromDTO(g))}
+          onEdit={(id) => {
+            setMyGiftsSheet(null);
+            handleOpenEdit(id);
+          }}
+        />
+      )}
+
+      {inviteGift && (
+        <InviteSheet
+          gift={inviteGift}
+          isOwn={myGiftIds.has(inviteGift.id)}
+          onClose={() => setInviteGift(null)}
+        />
+      )}
 
       <WelcomeGuideModal
         isOpen={isWelcomeOpen}
@@ -6403,7 +5705,7 @@ export default function App() {
           key={toast.id}
           role="status"
           aria-live="polite"
-          className="fixed left-1/2 -translate-x-1/2 bottom-24 md:bottom-6 z-[60] max-w-[92vw] sm:max-w-md pointer-events-none"
+          className={`fixed left-1/2 -translate-x-1/2 z-[60] max-w-[92vw] sm:max-w-md pointer-events-none ${LOOK_NEW ? "top-20" : "bottom-24 md:bottom-6"}`}
         >
           <div
             className={`px-4 py-2.5 rounded-2xl border shadow-2xl backdrop-blur-xl text-xs sm:text-sm leading-snug ${
@@ -6440,7 +5742,7 @@ export default function App() {
         }}
       />
 
-      {/* Модальное окно Криптографического NFT-Паспорта и 3D-Капсулы */}
+      {/* Паспорт шара и 3D-открытка */}
       <NftRelicPassportModal
         isOpen={nftModalState.isOpen}
         onClose={() =>
