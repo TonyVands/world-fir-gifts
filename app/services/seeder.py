@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import hash_session_token
 from app.core.security import crypto_service
+from app.core.unlock import SEASON_YEAR
 from app.models import Gift, User
 from app.services.matching import (
     calculate_gift_quality_score,
@@ -213,7 +214,7 @@ async def seed_initial_gifts(session: AsyncSession, target_count: int = 60) -> i
             "base_material": BASE_MATERIALS[seq % len(BASE_MATERIALS)],
             "glitter_color": GLITTER_COLORS[seq % len(GLITTER_COLORS)],
             "custom_craft_title": "Зимняя диорама",
-            "engraving_text": "Свет сквозь снега 2026",
+            "engraving_text": f"Свет сквозь снега {SEASON_YEAR}",
             "voxels": voxels,
         }
         packaging = {

@@ -17,5 +17,18 @@ export default defineConfig({
     outDir: 'dist',
     sourcemap: false,
     chunkSizeWarningLimit: 1600,
+    rollupOptions: {
+      output: {
+        // Библиотеки меняются редко — отдельные файлы с долгим кешем: после деплоя
+        // посетитель докачивает только код приложения, а не Three.js заново.
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return undefined;
+          if (id.includes("/three/")) return "vendor-three";
+          if (id.includes("/react") || id.includes("/scheduler/")) return "vendor-react";
+          if (id.includes("@fontsource")) return undefined;
+          return "vendor";
+        },
+      },
+    },
   },
 });

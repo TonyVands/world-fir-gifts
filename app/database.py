@@ -1,15 +1,20 @@
 import os
+import re
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 from sqlalchemy.orm import DeclarativeBase
 
-RAW_DB_URL = os.getenv("DATABASE_URL", "sqlite+aiosqlite:///./world_fir.db")
+def normalize_db_url(raw: str) -> str:
+    """Приводит адрес PostgreSQL к драйверу asyncpg: любая схема postgres(ql)[+драйвер]://,
+    пробелы/кавычки по краям, sslmode= → ssl= (так его понимает asyncpg)."""
+    url = raw.strip().strip("\"'").strip()
+    if url.startswith("sqlite"):
+        return url
+    url = re.sub(r"^postgres(ql)?(\+[A-Za-z0-9_]+)?://", "postgresql+asyncpg://", url)
+    return re.sub(r"([?&])sslmode=", r"\1ssl=", url)
 
-if RAW_DB_URL.startswith("postgres://"):
-    DATABASE_URL = RAW_DB_URL.replace("postgres://", "postgresql+asyncpg://", 1)
-elif RAW_DB_URL.startswith("postgresql://") and "+asyncpg" not in RAW_DB_URL:
-    DATABASE_URL = RAW_DB_URL.replace("postgresql://", "postgresql+asyncpg://", 1)
-else:
-    DATABASE_URL = RAW_DB_URL
+
+RAW_DB_URL = os.getenv("DATABASE_URL", "sqlite+aiosqlite:///./world_fir.db")
+DATABASE_URL = normalize_db_url(RAW_DB_URL)
 
 _engine_kwargs: dict = {"echo": False, "future": True}
 if not DATABASE_URL.startswith("sqlite"):

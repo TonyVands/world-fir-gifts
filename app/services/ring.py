@@ -7,11 +7,13 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.security import PROTECTED_PLACEHOLDER, crypto_service
+from app.core.unlock import SEASON_YEAR
 from app.models import ExchangeRingHandshake, Gift, User
 
 logger = logging.getLogger("uvicorn.error")
 
-CYCLE_YEAR = 2026
+CYCLE_YEAR = SEASON_YEAR  # год сезона: SEASON_YEAR или из NEW_YEAR_UNLOCK_AT
 
 
 class RingAlreadyFormed(Exception):
@@ -72,7 +74,7 @@ async def form_ring(session: AsyncSession, cycle_year: int = CYCLE_YEAR) -> tupl
 
     rows = (
         await session.execute(
-            select(Gift.author_id, Gift.id)
+            select(Gift.author_id, Gift.id, User.encrypted_contact)
             .join(User, User.id == Gift.author_id)
             .where(Gift.is_quarantined.is_(False), User.is_demo.is_(False))
             .order_by(Gift.sequence_number.asc())
@@ -80,8 +82,18 @@ async def form_ring(session: AsyncSession, cycle_year: int = CYCLE_YEAR) -> tupl
     ).all()
 
     user_gift_map: dict[str, str] = {}
-    for author_id, gift_id in rows:
-        user_gift_map.setdefault(author_id, gift_id)  # в Кольцо идёт первый шар мастера
+    skipped: set[str] = set()
+    for author_id, gift_id, encrypted_contact in rows:
+        if author_id in user_gift_map or author_id in skipped:
+            continue
+        # Мастер с нечитаемым контактом (утерян старый ключ) не сможет познакомиться
+        # с партнёром — в Кольцо его не берём, его шар остаётся украшением Ёлки.
+        if crypto_service.decrypt_contact(encrypted_contact or "") == PROTECTED_PLACEHOLDER:
+            skipped.add(author_id)
+            continue
+        user_gift_map[author_id] = gift_id  # в Кольцо идёт первый шар мастера
+    if skipped:
+        logger.warning("[Ring] Пропущено мастеров с нечитаемым контактом: %s", len(skipped))
 
     handshakes = await create_exchange_ring(session, user_gift_map, cycle_year)
     if handshakes:
@@ -142,6 +154,55 @@ async def join_ring_late(session: AsyncSession, user_id: str, gift_id: str, cycl
     await session.execute(update(Gift).where(Gift.id == gift_id).values(is_matched=True))
     await session.flush()
     return True
+
+
+async def leave_ring(session: AsyncSession, user_id: str) -> int:
+    """Убирает мастера из Кольца (удаление данных), не разрывая хоровод.
+
+    Звенья X→U и U→Y заменяются одним X→Y: X дарит тому, кому дарил U,
+    и у Y остаётся Санта. Согласия в новом звене сбрасываются — это новая пара.
+    Если в Кольце было двое (X == Y), оставшийся остаётся без пары.
+    Возвращает число «сшитых» звеньев. Коммит — на вызывающей стороне.
+    """
+    cycles = (
+        await session.execute(
+            select(ExchangeRingHandshake.cycle_year)
+            .where(
+                (ExchangeRingHandshake.giver_user_id == user_id)
+                | (ExchangeRingHandshake.receiver_user_id == user_id)
+            )
+            .distinct()
+        )
+    ).scalars().all()
+    healed = 0
+    for cycle in cycles:
+        base = select(ExchangeRingHandshake).where(ExchangeRingHandshake.cycle_year == cycle)
+        incoming = (
+            await session.execute(base.where(ExchangeRingHandshake.receiver_user_id == user_id).with_for_update())
+        ).scalar_one_or_none()
+        outgoing = (
+            await session.execute(base.where(ExchangeRingHandshake.giver_user_id == user_id).with_for_update())
+        ).scalar_one_or_none()
+        next_receiver = outgoing.receiver_user_id if outgoing is not None else None
+        if outgoing is not None:
+            await session.delete(outgoing)
+            await session.flush()  # освобождаем слот получателя Y (уникальный индекс)
+        if incoming is None:
+            continue
+        if next_receiver is None or next_receiver == incoming.giver_user_id or next_receiver == user_id:
+            await session.delete(incoming)
+            await session.flush()
+            continue
+        incoming.receiver_user_id = next_receiver
+        incoming.giver_consent = False
+        incoming.receiver_consent = False
+        incoming.is_unpacked = False
+        incoming.unlocked_contact_at = None
+        await session.flush()
+        healed += 1
+    if healed:
+        logger.info("[Ring] Мастер покинул Кольцо, сшито звеньев: %s", healed)
+    return healed
 
 
 async def ring_auto_match_loop(session_factory, match_at: datetime, cycle_year: int = CYCLE_YEAR) -> None:
