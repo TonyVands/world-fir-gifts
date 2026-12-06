@@ -7,5 +7,10 @@ venv/
 frontend/node_modules/
 frontend/dist/
 *.db
-app/static/
 *.tar.gz
+
+# Production static files (built from frontend)
+app/static/
+
+# Test database
+tests/_test_world_fir.db
