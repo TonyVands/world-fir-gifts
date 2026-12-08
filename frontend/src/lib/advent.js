@@ -101,6 +101,58 @@ const TEMPLATES = {
     [[2, 3], [5, 4], [3, 2], [4, 5]].forEach(([x, z]) => { add(x, 1, z, C.red); add(x, 2, z, C.red); });
     add(3, 0, 3, C.orange); add(4, 0, 4, C.gold);
   }),
+  // --- Рождественские хиты (мелодии + воксели) ---
+  rockin: fig((add) => {
+    // Рок-н-ролл: гитара + ноты
+    for (let y = 0; y <= 2; y++) for (let x = 2; x <= 5; x++) for (let z = 2; z <= 5; z++) add(x, y, z, C.wood);
+    for (let x = 2; x <= 5; x++) for (let z = 2; z <= 5; z++) add(x, 3, z, C.gold);
+    // Гриф гитары
+    for (let y = 4; y <= 6; y++) { add(3, y, 3, C.wood); add(4, y, 3, C.wood); }
+    // Струны (ноты)
+    add(3, 4, 4, C.ice); add(4, 4, 4, C.ice);
+    add(3, 5, 4, C.ice); add(4, 5, 4, C.ice);
+    add(3, 6, 4, C.ice); add(4, 6, 4, C.ice);
+    // Колки
+    add(3, 7, 3, C.gold); add(4, 7, 4, C.gold);
+  }),
+  lastxmas: fig((add) => {
+    // Last Christmas: подарок с ленточкой + сердечко
+    for (let x = 1; x <= 6; x++) for (let z = 1; z <= 6; z++) for (let y = 0; y <= 3; y++) {
+      const ribbon = x === 3 || x === 4 || z === 3 || z === 4;
+      add(x, y, z, ribbon ? C.gold : C.red);
+    }
+    add(3, 4, 3, C.gold); add(4, 4, 4, C.gold);
+    add(2, 5, 3, C.gold); add(5, 5, 4, C.gold);
+    add(3, 5, 3, C.gold); add(4, 5, 4, C.gold);
+    // Сердечко сверху
+    add(3, 4, 5, C.pink); add(4, 4, 5, C.pink);
+    add(3, 5, 5, C.red); add(4, 5, 5, C.red);
+    add(2, 5, 5, C.pink); add(5, 5, 5, C.pink);
+  }),
+  jingle: fig((add) => {
+    // Jingle Bells: колокольчик + бубенцы
+    for (let y = 0; y <= 2; y++) for (let x = 2; x <= 5; x++) for (let z = 2; z <= 5; z++) add(x, y, z, C.gold);
+    // Купол колокольчика
+    for (let x = 2; x <= 5; x++) for (let z = 2; z <= 5; z++) add(x, 3, z, C.gold);
+    for (let x = 3; x <= 4; x++) for (let z = 3; z <= 4; z++) add(x, 4, z, C.gold);
+    add(3, 5, 3, C.gold); add(4, 5, 4, C.gold);
+    // Язычок колокольчика
+    add(3, 5, 3, C.red); add(4, 5, 4, C.red);
+    // Бубенцы сверху
+    add(3, 6, 3, C.red); add(4, 6, 4, C.red);
+    add(2, 6, 3, C.red); add(5, 6, 4, C.red);
+  }),
+  wishyou: fig((add) => {
+    // We Wish You a Merry Christmas: рождественская ёлка + подарки
+    for (let y = 0; y <= 2; y++) for (let x = 2; x <= 5; x++) for (let z = 2; z <= 5; z++) add(x, y, z, C.wood);
+    for (let x = 1; x <= 6; x++) for (let z = 1; z <= 6; z++) add(x, 3, z, C.green);
+    for (let x = 2; x <= 5; x++) for (let z = 2; z <= 5; z++) { add(x, 4, z, C.green); add(x, 5, z, C.green); }
+    for (let x = 3; x <= 4; x++) for (let z = 3; z <= 4; z++) { add(x, 6, z, C.green); add(x, 7, z, C.green); }
+    add(3, 8, 3, C.gold); add(4, 8, 4, C.gold);
+    // Подарки под ёлкой
+    add(1, 3, 1, C.red); add(6, 3, 6, C.gold);
+    add(1, 3, 6, C.red); add(6, 3, 1, C.gold);
+  }),
 };
 
 // --- новые тембры (синтезируются в ChamberOrchestraSynth.synthExtra) --------
@@ -145,6 +197,47 @@ export const ADVENT_MELODIES = {
     flute: Array(16).fill(0),
     drum_track: Array(16).fill(0),
     voices: { celesta: "choir", harp: "harp", cello: "pad", flute: "flute" },
+  },
+  // --- Рождественские хиты (для шаблонов) ---
+  rockin: {
+    title: "Rockin' Around the Christmas Tree",
+    tempo: 144,
+    celesta: [8, 8, 10, 8, 8, 8, 10, 8, 12, 10, 8, 7, 5, 5, 5, 5],
+    harp: [1, 5, 8, 12, 1, 5, 8, 12, 1, 5, 8, 12, 1, 5, 8, 12],
+    cello: [1, 0, 0, 0, 1, 0, 0, 0, 6, 0, 0, 0, 6, 0, 0, 0],
+    flute: [0, 10, 0, 8, 0, 10, 0, 8, 0, 12, 0, 10, 0, 12, 0, 10],
+    drum_track: [1, 5, 1, 5, 1, 5, 1, 5, 1, 5, 1, 5, 1, 5, 1, 5],
+    voices: { celesta: "musicbox", harp: "harp", cello: "strings", flute: "flute" },
+  },
+  lastxmas: {
+    title: "Last Christmas",
+    tempo: 108,
+    celesta: [10, 10, 10, 9, 8, 8, 7, 7, 10, 10, 10, 9, 8, 8, 7, 7],
+    harp: [3, 7, 10, 12, 2, 6, 9, 11, 3, 7, 10, 12, 2, 6, 9, 11],
+    cello: [2, 0, 2, 0, 6, 0, 6, 0, 2, 0, 2, 0, 6, 0, 6, 0],
+    flute: [0, 12, 0, 10, 0, 12, 0, 10, 0, 12, 0, 10, 0, 12, 0, 10],
+    drum_track: [1, 4, 1, 4, 1, 4, 1, 4, 1, 4, 1, 4, 1, 4, 1, 4],
+    voices: { celesta: "musicbox", harp: "epiano", cello: "bass", flute: "flute" },
+  },
+  jingle: {
+    title: "Jingle Bells",
+    tempo: 120,
+    celesta: [8, 8, 8, 0, 8, 8, 8, 0, 8, 10, 12, 13, 8, 0, 0, 0],
+    harp: [1, 5, 8, 12, 1, 5, 8, 12, 1, 5, 8, 12, 1, 5, 8, 12],
+    cello: [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
+    flute: [0, 10, 0, 8, 0, 10, 0, 8, 0, 12, 0, 10, 0, 0, 0, 0],
+    drum_track: [1, 5, 1, 5, 1, 5, 1, 5, 1, 5, 1, 5, 1, 5, 1, 5],
+    voices: { celesta: "glock", harp: "harp", cello: "strings", flute: "flute" },
+  },
+  wishyou: {
+    title: "We Wish You a Merry Christmas",
+    tempo: 130,
+    celesta: [8, 8, 8, 8, 10, 10, 10, 10, 8, 8, 8, 8, 7, 7, 7, 7],
+    harp: [1, 5, 8, 12, 1, 5, 8, 12, 1, 5, 8, 12, 1, 5, 8, 12],
+    cello: [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
+    flute: [0, 10, 0, 8, 0, 10, 0, 8, 0, 10, 0, 8, 0, 10, 0, 8],
+    drum_track: [1, 5, 1, 5, 1, 5, 1, 5, 1, 5, 1, 5, 1, 5, 1, 5],
+    voices: { celesta: "bells", harp: "harp", cello: "strings", flute: "choir" },
   },
 };
 
