@@ -35,6 +35,19 @@ export const MELODY_MOODS = [
     voices: { celesta: "glock", harp: "guitar", cello: "bass", flute: "clarinet" } },
   { id: "aurora", label: "✨ Сияние", text: "волшебное северное сияние и звёзды над тайгой",
     voices: { celesta: "bells", harp: "epiano", cello: "pad", flute: "choir" } },
+  // --- Рождественские хиты ---
+  { id: "rockin", label: "🎄 Rockin' Around", text: "Рок-н-ролл рождественский, свинговый ритм",
+    voices: { celesta: "musicbox", harp: "harp", cello: "strings", flute: "flute" },
+    melody: MELODY_PRESETS.find(p => p.id === "rockin") || MELODY_PRESETS.find(p => p.name.includes("Rockin")) },
+  { id: "lastxmas", label: "🎅 Last Christmas", text: "Синт-поп 80-х, знаковый синт-хук",
+    voices: { celesta: "musicbox", harp: "epiano", cello: "bass", flute: "flute" },
+    melody: MELODY_PRESETS.find(p => p.id === "lastxmas") || MELODY_PRESETS.find(p => p.name.includes("Last Christmas")) },
+  { id: "jingle", label: "🔔 Jingle Bells", text: "Классика рождественская, бодрый темп",
+    voices: { celesta: "glock", harp: "harp", cello: "strings", flute: "flute" },
+    melody: MELODY_PRESETS.find(p => p.id === "jingle") || MELODY_PRESETS.find(p => p.name.includes("Jingle")) },
+  { id: "wishyou", label: "🎁 We Wish You a Merry Christmas", text: "Традиционный гимн, торжественный темп",
+    voices: { celesta: "bells", harp: "harp", cello: "strings", flute: "choir" },
+    melody: MELODY_PRESETS.find(p => p.id === "wishyou") || MELODY_PRESETS.find(p => p.name.includes("Wish You")) },
 ];
 
 export const INSTRUMENT_SHORT = {

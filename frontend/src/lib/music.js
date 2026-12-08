@@ -573,6 +573,7 @@ export const MELODY_PRESETS = [
     drum_track: [1, 4, 5, 4, 2, 4, 5, 4, 1, 4, 5, 4, 2, 4, 6, 4],
   },
   {
+    id: "rockin",
     name: "🎄 Rockin' Around the Christmas Tree",
     genre: "Рок-н-ролл рождественский",
     tempo: 144,
@@ -583,6 +584,7 @@ export const MELODY_PRESETS = [
     drum_track: [1, 5, 1, 5, 1, 5, 1, 5, 1, 5, 1, 5, 1, 5, 1, 5],
   },
   {
+    id: "lastxmas",
     name: "🎅 Last Christmas",
     genre: "Синт-поп 80-х",
     tempo: 108,
@@ -593,6 +595,7 @@ export const MELODY_PRESETS = [
     drum_track: [1, 4, 1, 4, 1, 4, 1, 4, 1, 4, 1, 4, 1, 4, 1, 4],
   },
   {
+    id: "jingle",
     name: "🔔 Jingle Bells",
     genre: "Классика рождественская",
     tempo: 120,
@@ -603,6 +606,7 @@ export const MELODY_PRESETS = [
     drum_track: [1, 5, 1, 5, 1, 5, 1, 5, 1, 5, 1, 5, 1, 5, 1, 5],
   },
   {
+    id: "wishyou",
     name: "🎁 We Wish You a Merry Christmas",
     genre: "Традиционный гимн",
     tempo: 130,
