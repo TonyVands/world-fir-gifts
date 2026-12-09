@@ -393,21 +393,26 @@ export const ORCHESTRA_INSTRUMENTS = [
   },
 ];
 
-export function normalizeTrackTo16Steps(track = []) {
+export function normalizeTrackToSteps(track = [], steps = 16) {
+  const targetLen = Math.max(16, steps);
   if (!Array.isArray(track) || track.length === 0) {
-    return Array(16).fill(0);
+    return Array(targetLen).fill(0);
   }
-  if (track.length >= 16) {
-    return track.slice(0, 16);
+  if (track.length >= targetLen) {
+    return track.slice(0, targetLen);
   }
-  if (track.length === 8) {
+  if (track.length === 8 && targetLen === 16) {
     return [...track, ...track];
   }
   const padded = [...track];
-  while (padded.length < 16) {
+  while (padded.length < targetLen) {
     padded.push(track[padded.length % track.length] || 0);
   }
   return padded;
+}
+
+export function normalizeTrackTo16Steps(track = []) {
+  return normalizeTrackToSteps(track, 16);
 }
 
 export function harmonizeOrchestraFromWish(wishText, scaleId = "pentatonic") {
@@ -1501,7 +1506,8 @@ export class ChamberOrchestraSynth {
     drumTrack = [],
     onStepCallback = null,
     playbackId = "studio-preview",
-    voices = null
+    voices = null,
+    { steps = 16, swing = 0, mute = {}, solo = {} } = {}
   ) {
     this.stop();
     const bus = this.createFreshSessionBus();
@@ -1509,29 +1515,34 @@ export class ChamberOrchestraSynth {
 
     this.activePlayingId = playbackId;
     this.activeVoices = voices || {};
-    const c16 = normalizeTrackTo16Steps(celestaTrack);
-    const h16 = normalizeTrackTo16Steps(harpTrack);
-    const v16 = normalizeTrackTo16Steps(celloTrack);
-    const f16 = normalizeTrackTo16Steps(fluteTrack);
-    const d16 = normalizeTrackTo16Steps(drumTrack);
+    const c16 = normalizeTrackToSteps(celestaTrack, steps);
+    const h16 = normalizeTrackToSteps(harpTrack, steps);
+    const v16 = normalizeTrackToSteps(celloTrack, steps);
+    const f16 = normalizeTrackToSteps(fluteTrack, steps);
+    const d16 = normalizeTrackToSteps(drumTrack, steps);
 
-    const totalSteps = 16;
+    const totalSteps = steps;
     const stepSec = 60 / (tempoBpm || 104) / 2;
     const now = this.ctx.currentTime + 0.04;
 
+    const isMuted = (track) => mute[track] === true;
+    const isSoloed = (track) => solo[track] === true;
+    const anySolo = Object.values(solo).some((v) => v === true);
+
     for (let step = 0; step < totalSteps; step++) {
-      const t = now + step * stepSec;
+      const swingOffset = step % 2 === 1 ? swing * stepSec : 0;
+      const t = now + step * stepSec + swingOffset;
       const cNote = c16[step] || 0;
       const hNote = h16[step] || 0;
       const vNote = v16[step] || 0;
       const fNote = f16[step] || 0;
       const dHit = d16[step] || 0;
 
-      if (cNote > 0)
+      if (cNote > 0 && !isMuted("celesta") && (!anySolo || solo.celesta))
         this.triggerVoice("celesta", NOTE_FREQUENCIES[cNote], t, stepSec, bus);
-      if (hNote > 0)
+      if (hNote > 0 && !isMuted("harp") && (!anySolo || solo.harp))
         this.triggerVoice("harp", NOTE_FREQUENCIES[hNote], t, stepSec, bus);
-      if (vNote > 0)
+      if (vNote > 0 && !isMuted("cello") && (!anySolo || solo.cello))
         this.triggerVoice(
           "cello",
           NOTE_FREQUENCIES[vNote],
@@ -1539,7 +1550,7 @@ export class ChamberOrchestraSynth {
           stepSec * 1.4,
           bus
         );
-      if (fNote > 0)
+      if (fNote > 0 && !isMuted("flute") && (!anySolo || solo.flute))
         this.triggerVoice(
           "flute",
           NOTE_FREQUENCIES[fNote],
@@ -1547,13 +1558,14 @@ export class ChamberOrchestraSynth {
           stepSec * 1.1,
           bus
         );
-      if (dHit > 0) this.triggerDrumHit(dHit, t, bus);
+      if (dHit > 0 && !isMuted("drums") && (!anySolo || solo.drums))
+        this.triggerDrumHit(dHit, t, bus);
 
       const tid = window.setTimeout(() => {
         if (this.activePlayingId !== playbackId) return;
         this.notify(step);
         if (onStepCallback) onStepCallback(step);
-      }, step * stepSec * 1000);
+      }, step * stepSec * 1000 + swingOffset * 1000);
       this.timers.push(tid);
     }
 
@@ -1570,7 +1582,8 @@ export class ChamberOrchestraSynth {
           d16,
           onStepCallback,
           playbackId,
-          voices
+          voices,
+          { steps, swing, mute, solo }
         );
       } else {
         this.activePlayingId = null;
@@ -1592,7 +1605,9 @@ export class ChamberOrchestraSynth {
     const bus = this.createFreshSessionBus();
     if (!this.ctx || !bus) return;
     this.activePlayingId = playbackId;
-    let step = Math.max(0, Math.min(15, startStep | 0));
+    const pat0 = getPattern() || {};
+    const totalSteps = pat0.steps || 16;
+    let step = Math.max(0, Math.min(totalSteps - 1, startStep | 0));
     let nextTime = this.ctx.currentTime + 0.05;
     const voices = ["celesta", "harp", "cello", "flute"];
     const lengthMul = { celesta: 1, harp: 1, cello: 1.4, flute: 1.1 };
@@ -1600,18 +1615,30 @@ export class ChamberOrchestraSynth {
       if (this.activePlayingId !== playbackId || !this.ctx) return;
       const pat = getPattern() || {};
       this.activeVoices = pat.voices || {};
+      const steps = pat.steps || 16;
+      const swing = pat.swing || 0;
+      const mute = pat.mute || {};
+      const solo = pat.solo || {};
       const stepSec = 60 / Math.max(40, Math.min(220, pat.tempo || 104)) / 2;
       while (nextTime < this.ctx.currentTime + 0.12) {
+        const swingOffset = step % 2 === 1 ? swing * stepSec : 0;
         for (const v of voices) {
           const n = (pat[v] || [])[step] || 0;
-          if (n > 0 && this.isInstrumentAudible(v)) {
-            this.triggerVoice(v, NOTE_FREQUENCIES[n], nextTime, stepSec * lengthMul[v], bus);
+          const isMuted = mute[v] === true;
+          const isSoloed = solo[v] === true;
+          const anySolo = Object.values(solo).some((v2) => v2 === true);
+          if (n > 0 && !isMuted && (!anySolo || isSoloed) && this.isInstrumentAudible(v)) {
+            this.triggerVoice(v, NOTE_FREQUENCIES[n], nextTime + swingOffset, stepSec * lengthMul[v], bus);
           }
         }
         const d = (pat.drums || [])[step] || 0;
-        if (d > 0 && this.isInstrumentAudible("drums")) this.triggerDrumHit(d, nextTime, bus);
+        const drumsMuted = mute.drums === true;
+        const drumsSoloed = solo.drums === true;
+        if (d > 0 && !drumsMuted && (!Object.values(solo).some((v) => v === true) || drumsSoloed) && this.isInstrumentAudible("drums")) {
+          this.triggerDrumHit(d, nextTime + swingOffset, bus);
+        }
         const shown = step;
-        const delay = Math.max(0, (nextTime - this.ctx.currentTime) * 1000);
+        const delay = Math.max(0, (nextTime + swingOffset - this.ctx.currentTime) * 1000);
         this.timers.push(
           window.setTimeout(() => {
             if (this.activePlayingId === playbackId) this.notify(shown);
@@ -1620,10 +1647,9 @@ export class ChamberOrchestraSynth {
         if (this.timers.length > 96) this.timers = this.timers.slice(-48);
         nextTime += stepSec;
         step += 1;
-        if (step >= 16) {
+        if (step >= steps) {
           step = 0;
           if (!pat.loop) {
-            // доигрываем последний шаг и останавливаемся
             window.clearInterval(this.liveTimer);
             this.liveTimer = null;
             const endDelay = Math.max(0, (nextTime - this.ctx.currentTime) * 1000);

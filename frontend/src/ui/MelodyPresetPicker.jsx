@@ -2,6 +2,7 @@
 // Выбор мелодии одним кликом — сразу применяет темп, ноты, барабаны и тембры.
 import { useState, useMemo } from "react";
 import { MELODY_PRESETS } from "../lib/music.js";
+import { EXTENDED_MELODY_PRESETS } from "../lib/melodyPresetsExtended.js";
 import { musicBoxSynth } from "../lib/music.js";
 import { glassPanel } from "./styles.js";
 
@@ -12,13 +13,16 @@ export const CATEGORY_ORDER = [
   { id: "soundtracks", label: "🎬 Саундтреки", emoji: "🎬" },
 ];
 
+// Объединяем базовые и расширенные пресеты
+const ALL_PRESETS = [...MELODY_PRESETS, ...EXTENDED_MELODY_PRESETS];
+
 function getCategory(preset) {
   const name = preset.name.toLowerCase();
   const genre = (preset.genre || "").toLowerCase();
   if (name.includes("тихая ночь") || name.includes("дзингл") || name.includes("колокольная") || name.includes("we wish") || name.includes("jelly") || name.includes("рождеств") || name.includes("новогодн") || name.includes("снег") || name.includes("зимн") || name.includes("ёлк") || name.includes("елк") || genre.includes("рождеств") || genre.includes("новогодн")) {
     return "christmas";
   }
-  if (genre.includes("классик") || genre.includes("бетховен") || genre.includes("мозарт") || genre.includes("бах") || genre.includes("чайковск") || genre.includes("шопен") || genre.includes("брамс") || genre.includes("пахельбел") || genre.includes("грюбер") || genre.includes("леонтович") || genre.includes("пиерпонт")) {
+  if (genre.includes("классик") || genre.includes("бетховен") || genre.includes("мозарт") || genre.includes("бах") || genre.includes("чайковск") || genre.includes("шопен") || genre.includes("брамс") || genre.includes("пахельбел") || genre.includes("грюбер") || genre.includes("леонтович") || genre.includes("пиерпонт") || genre.includes("вивальди") || genre.includes("моцарт") || genre.includes("григ") || genre.includes("штраус") || genre.includes("оффенбах") || genre.includes("хачатурян") || genre.includes("прокофьев") || genre.includes("шостакович") || genre.includes("шуберт") || genre.includes("гуно") || genre.includes("лист") || genre.includes("рахманинов") || genre.includes("равель")) {
     return "classical";
   }
   if (genre.includes("народн") || genre.includes("английск") || genre.includes("фолк") || name.includes("зелёные") || name.includes("скарборо") || name.includes("greensleeves") || name.includes("scarborough")) {
@@ -41,7 +45,7 @@ export function MelodyPresetPicker({
 
   const presetsByCategory = useMemo(() => {
     const grouped = { christmas: [], classical: [], folk: [], soundtracks: [] };
-    MELODY_PRESETS.forEach((p) => {
+    ALL_PRESETS.forEach((p) => {
       const cat = getCategory(p);
       grouped[cat].push(p);
     });
@@ -49,7 +53,7 @@ export function MelodyPresetPicker({
   }, []);
 
   const currentPresets = presetsByCategory[category] || [];
-  const selectedPreset = MELODY_PRESETS.find((p) => p.name === selectedPresetId) || currentPresets[0];
+  const selectedPreset = ALL_PRESETS.find((p) => p.name === selectedPresetId) || currentPresets[0];
 
   const applyPreset = (preset) => {
     onChange({
