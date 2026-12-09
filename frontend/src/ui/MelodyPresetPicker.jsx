@@ -5,7 +5,7 @@ import { MELODY_PRESETS } from "../lib/music.js";
 import { musicBoxSynth } from "../lib/music.js";
 import { glassPanel } from "./styles.js";
 
-const CATEGORY_ORDER = [
+export const CATEGORY_ORDER = [
   { id: "christmas", label: "🎄 Новогодние", emoji: "🎄" },
   { id: "classical", label: "🎻 Классика", emoji: "🎻" },
   { id: "folk", label: "🌍 Народные", emoji: "🌍" },
@@ -213,3 +213,5 @@ export function MelodyPresetPicker({
     </div>
   );
 }
+
+export default MelodyPresetPicker;
