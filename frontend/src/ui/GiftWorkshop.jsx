@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import VoxelPaintEditor from "./VoxelPaintEditor.jsx";
+import MelodyPresetPicker from "./MelodyPresetPicker.jsx";
 import { SEASON_YEAR } from "../lib/season.js";
 import { inspectVoxelGeometrySafety } from "../lib/voxelSafety.js";
 import { inspectContentSafety } from "../lib/moderation.js";
@@ -810,7 +811,34 @@ export function GiftWorkshopModal({
   ]);
   const [autoplayTick, setAutoplayTick] = useState(0);
   const [voices, setVoices] = useState(() => ({ ...DEFAULT_VOICES, celesta: "musicbox" }));
+  const [selectedPresetId, setSelectedPresetId] = useState(MELODY_PRESETS[0].name);
+  const [playing, setPlaying] = useState(false);
+  const [playStep, setPlayStep] = useState(null);
   const composeSeedRef = useRef(0);
+
+  const onTogglePlay = useCallback(() => {
+    if (playing) {
+      musicBoxSynth.stop();
+      setPlaying(false);
+      setPlayStep(null);
+    } else if (selectedPresetId) {
+      const preset = MELODY_PRESETS.find(p => p.name === selectedPresetId);
+      if (preset) {
+        musicBoxSynth.playMelody(
+          preset.tempo,
+          preset.celesta,
+          preset.harp,
+          preset.cello,
+          preset.flute,
+          preset.drum_track,
+          (step) => setPlayStep(step),
+          "workshop-preset-preview",
+          { celesta: "musicbox", harp: "harp", cello: "cello", flute: "flute" }
+        );
+        setPlaying(true);
+      }
+    }
+  }, [playing, selectedPresetId]);
 
   const [teaserTag, setTeaserTag] = useState("Тёплый маяк Севера");
   const [secretWish, setSecretWish] = useState(
@@ -1351,31 +1379,31 @@ export function GiftWorkshopModal({
           )}
 
           {stepTab === 1 && (
-            <MelodyStudio
-              tracks={{ celesta: celestaTrack, harp: harpTrack, cello: celloTrack, flute: fluteTrack, drums: drumTrack }}
-              setTrack={setTrack}
-              tempo={tempoBpm}
-              setTempo={setTempoBpm}
-              scaleId={scaleId}
-              onScaleChange={handleScaleChange}
-              onCompose={handleAiGenerateSymphony}
-              autoplayTick={autoplayTick}
-              harmonyPanel={harmonyPanel}
-              voices={voices}
-              setVoice={(slot, id) => setVoices((p) => ({ ...p, [slot]: id }))}
-              extraVoices={advent?.voices || []}
-              lockedVoices={Math.max(0, ADVENT_VOICES.length - (advent?.voices?.length || 0))}
-              melodies={advent?.melodies || []}
-              onMelody={(m) => {
-                setTempoBpm(m.tempo);
-                setCelestaTrack([...m.celesta]);
-                setHarpTrack([...m.harp]);
-                setCelloTrack([...m.cello]);
-                setFluteTrack([...m.flute]);
-                setDrumTrack([...m.drum_track]);
-                setVoices({ ...DEFAULT_VOICES, ...m.voices });
+            <MelodyPresetPicker
+              value={{
+                tempo: tempoBpm,
+                celesta: celestaTrack,
+                harp: harpTrack,
+                cello: celloTrack,
+                flute: fluteTrack,
+                drum_track: drumTrack,
+                voices,
+              }}
+              onChange={(next) => {
+                setTempoBpm(next.tempo);
+                setCelestaTrack(next.celesta);
+                setHarpTrack(next.harp);
+                setCelloTrack(next.cello);
+                setFluteTrack(next.flute);
+                setDrumTrack(next.drum_track);
+                setVoices(next.voices);
                 setAutoplayTick((t) => t + 1);
               }}
+              player={musicBoxSynth}
+              playing={playing}
+              onTogglePlay={onTogglePlay}
+              selectedPresetId={selectedPresetId}
+              onSelectPreset={setSelectedPresetId}
             />
           )}
 
