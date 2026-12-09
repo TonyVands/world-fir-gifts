@@ -1,6 +1,6 @@
 // Сочинялка мелодии для шара памяти: 16 шагов × 12 нот пентатоники, четыре дорожки.
 // Нажатие на клетку ставит ноту (и сразу её звучание), повторное — убирает.
-import { useState } from "react";
+import { useState, useMemo } from "react";
 import {
   CUSTOM_ROWS,
   CUSTOM_STARTERS,
@@ -13,10 +13,31 @@ import {
 
 export default function MelodyComposer({ value, onChange, player, playing, onTogglePlay }) {
   const [slot, setSlot] = useState("celesta");
+  const [starterCategory, setStarterCategory] = useState("hits"); // "hits" | "project" | "simple"
   const track = CUSTOM_TRACKS.find((t) => t.slot === slot);
   const notes = value[track.key];
   const voice = value.voices?.[slot] || CUSTOM_VOICES[slot][0][0];
   const count = customNoteCount(value);
+
+  // Группируем заготовки по категориям
+  const startersByCategory = useMemo(() => {
+    const hits = [];
+    const project = [];
+    const simple = [];
+
+    CUSTOM_STARTERS.forEach((st) => {
+      const title = st.title || "";
+      if (title.startsWith("🎵")) {
+        hits.push(st);
+      } else if (title.includes("Спокойный") || title.includes("Светлая") || title.includes("Длинные")) {
+        simple.push(st);
+      } else {
+        project.push(st);
+      }
+    });
+
+    return { hits, project, simple };
+  }, []);
 
   const setNote = (step, note) => {
     const next = notes.slice();
@@ -43,20 +64,56 @@ export default function MelodyComposer({ value, onChange, player, playing, onTog
   };
   const others = CUSTOM_TRACKS.filter((t) => t.slot !== slot);
 
+  const currentStarters = starterCategory === "hits"
+    ? startersByCategory.hits
+    : starterCategory === "project"
+      ? startersByCategory.project
+      : startersByCategory.simple;
+
   return (
     <div className="space-y-3 p-3 rounded-2xl bg-white/[0.04] border border-sky-200/20">
       <div className="text-[12px] text-slate-300 leading-snug">
         Нажимайте на клетки: слева направо идут шаги мелодии, снизу вверх — звуки от низких к высоким. Любые сочетания звучат мягко.
       </div>
 
+      {/* Категории заготовок */}
+      <div className="flex gap-1 mb-2" role="tablist" aria-label="Категории заготовок">
+        {[
+          { id: "hits", label: "🎵 Хиты", count: startersByCategory.hits.length },
+          { id: "project", label: "✨ Проект", count: startersByCategory.project.length },
+          { id: "simple", label: "🎹 Простые", count: startersByCategory.simple.length },
+        ].map((cat) => (
+          <button
+            key={cat.id}
+            type="button"
+            role="tab"
+            aria-selected={starterCategory === cat.id}
+            onClick={() => setStarterCategory(cat.id)}
+            className={`px-2.5 py-1 rounded-full text-[11px] transition ${
+              starterCategory === cat.id
+                ? "bg-amber-300 text-slate-950 font-semibold"
+                : "bg-white/10 text-slate-300 hover:bg-white/20"
+            }`}
+          >
+            {cat.label} <span className="opacity-60">({cat.count})</span>
+          </button>
+        ))}
+      </div>
+
       <div className="flex flex-wrap gap-1.5">
         <span className="text-[11px] text-slate-500 self-center">Заготовки:</span>
-        {CUSTOM_STARTERS.map((st) => (
-          <button key={st.title} type="button" onClick={() => applyStarter(st)} className="px-2.5 py-1 rounded-full bg-white/10 text-[11px] text-slate-200">
+        {currentStarters.map((st) => (
+          <button
+            key={st.title}
+            type="button"
+            onClick={() => applyStarter(st)}
+            className="px-2.5 py-1 rounded-full bg-white/10 text-[11px] text-slate-200 hover:bg-white/20 transition"
+            title={`Темп: ${st.tempo} BPM`}
+          >
             {st.title}
           </button>
         ))}
-        <button type="button" onClick={() => onChange(emptyCustom())} className="px-2.5 py-1 rounded-full bg-white/5 text-[11px] text-slate-400">
+        <button type="button" onClick={() => onChange(emptyCustom())} className="px-2.5 py-1 rounded-full bg-white/5 text-[11px] text-slate-400 hover:bg-white/10 transition">
           Очистить
         </button>
       </div>
@@ -95,6 +152,8 @@ export default function MelodyComposer({ value, onChange, player, playing, onTog
             Array.from({ length: 16 }, (_, step) => {
               const on = notes[step] === r.note;
               const ghost = !on && others.some((o) => value[o.key][step] === r.note);
+              const isDownbeat = step % 4 === 0;
+              const isOffbeat = step % 2 === 0 && !isDownbeat;
               return (
                 <button
                   key={`${r.note}-${step}`}
@@ -104,11 +163,19 @@ export default function MelodyComposer({ value, onChange, player, playing, onTog
                   aria-pressed={on}
                   className="h-[22px] rounded-[4px] relative"
                   style={{
-                    background: on ? track.color : step % 4 === 0 ? "rgba(255,255,255,0.10)" : "rgba(255,255,255,0.05)",
+                    background: on
+                      ? track.color
+                      : isDownbeat
+                        ? "rgba(255,255,255,0.12)"
+                        : isOffbeat
+                          ? "rgba(255,255,255,0.08)"
+                          : "rgba(255,255,255,0.04)",
                     boxShadow: on ? `0 0 8px ${track.color}99` : undefined,
+                    border: isDownbeat ? "1px solid rgba(255,255,255,0.1)" : undefined,
                   }}
                 >
                   {ghost && <span className="absolute inset-0 m-auto w-1.5 h-1.5 rounded-full bg-white/35" />}
+                  {isDownbeat && !on && <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-0.5 h-0.5 rounded-full bg-white/20" />}
                 </button>
               );
             })
