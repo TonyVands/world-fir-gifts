@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react';
 
 // В dev-режиме фронтенд (5173) проксирует API и WebSocket на uvicorn (8080),
 // поэтому CORS не нужен ни в разработке, ни в проде.
+// После отката на 24ac8ff (force-push не запускает автодеплой Amvera) — новый коммит для пересборки.
 const BACKEND = process.env.VITE_BACKEND_URL || 'http://127.0.0.1:8080';
 
 export default defineConfig({
